@@ -494,6 +494,8 @@ async function setAdminRoleDashboard(id) {
 let callsFilter = {};
 // период (календарь) для «Все звонки»: пустые строки = без ограничения по датам
 let callsPeriod = { from: '', till: '' };
+// порядок списка звонков: 'desc' — сначала новые, 'asc' — сначала старые
+let callsSort = 'desc';
 let callsView = 'all'; // 'all' | 'missed' | 'numbers'
 let numberRankingPeriod = 'today';
 const CALLS_TABS = [['all','Все звонки'], ['missed','Пропущенные и перезвоны'], ['numbers','Рейтинг номеров объектов']];
@@ -560,6 +562,27 @@ function resetCallsPeriod() {
   RENDERERS.calls();
 }
 
+// Переключатель порядка: только иконка (без текста), чтобы не загромождать
+// шапку списка. Стрелка вниз — сначала новые (свежие сверху), стрелка вверх —
+// сначала старые. Подсветка показывает, что включён нестандартный порядок.
+function callsSortToggle() {
+  const asc = callsSort === 'asc';
+  const hint = asc ? 'Сначала старые звонки — нажмите, чтобы новые были сверху' : 'Сначала новые звонки — нажмите, чтобы старые были сверху';
+  const arrow = asc
+    ? '<path d="M8 13V3"/><path d="M3.5 7.5L8 3l4.5 4.5"/>'   // вверх: старые сверху
+    : '<path d="M8 3v10"/><path d="M3.5 8.5L8 13l4.5-4.5"/>';  // вниз: новые сверху
+  return `<button class="${asc ? 'primary' : ''}" onclick="toggleCallsSort()" title="${hint}" aria-label="${hint}"
+    style="display:inline-flex;align-items:center;justify-content:center;padding:5px 7px;line-height:1">
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"
+      stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${arrow}</svg>
+  </button>`;
+}
+
+function toggleCallsSort() {
+  callsSort = callsSort === 'desc' ? 'asc' : 'desc';
+  loadCalls();
+}
+
 async function loadCalls() {
   const params = { ...callsFilter };
   if (callsPeriod.from) params.date_from = callsPeriod.from;
@@ -570,6 +593,7 @@ async function loadCalls() {
   // показываем больше, чтобы список действительно был за весь период
   const limit = (callsPeriod.from || callsPeriod.till) ? 5000 : 500;
   params.limit = limit;
+  params.order = callsSort;
   const qs = Object.entries(params).filter(([,v]) => v).map(([k,v]) => `${k}=${encodeURIComponent(v)}`).join('&');
   const calls = await api('/calls' + (qs ? '?' + qs : ''));
   const statusLabel = { new:'новый', processing:'обработка', done:'готово', error:'ошибка', missed:'пропущен', skipped:'без ответа', imported:'историческое (без ИИ)' };
@@ -587,7 +611,10 @@ async function loadCalls() {
     ? ` · ${callsPeriod.from ? fmtDate(callsPeriod.from) : 'начало'} — ${callsPeriod.till ? fmtDate(callsPeriod.till) : 'сегодня'}`
     : '';
   document.getElementById('calls-table').innerHTML = `
-    <div class="muted" style="margin-bottom:8px">Найдено звонков: ${calls.length}${periodText}${calls.length >= limit ? ` — показаны последние ${limit}, сузьте период или фильтры` : ''}</div>
+    <div class="row between" style="margin-bottom:8px">
+      <div class="muted">Найдено звонков: ${calls.length}${periodText}${calls.length >= limit ? ` — показаны ${callsSort === 'asc' ? 'первые' : 'последние'} ${limit}, сузьте период или фильтры` : ''}</div>
+      ${callsSortToggle()}
+    </div>
     <table>
       <tr><th>Дата</th><th>Объект</th><th>Напр.</th><th>Телефон</th><th>Клиент</th><th>Администратор</th><th>Чек-лист</th><th>Исход</th><th>Статус</th><th></th></tr>
       ${paginatedRows(rows, 20)}

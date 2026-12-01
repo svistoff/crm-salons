@@ -625,6 +625,11 @@ app.get('/api/calls', (req, res) => {
   // звонки» период список нужно видеть целиком — клиент просит больше.
   const limit = Math.min(Math.max(Number(req.query.limit) || 500, 1), 5000);
 
+  // порядок выдачи: desc — сначала новые (по умолчанию), asc — сначала старые
+  // (переключатель в списке звонков). Вторичный ключ id — чтобы при одинаковом
+  // времени звонки не «прыгали» между перерисовками.
+  const order = req.query.order === 'asc' ? 'ASC' : 'DESC';
+
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   const rows = db.prepare(`
     SELECT c.*, s.name AS salon_name, a.name AS matched_admin_name, cl.name AS client_name,
@@ -640,7 +645,7 @@ app.get('/api/calls', (req, res) => {
     LEFT JOIN salons fs ON fs.id = c.forwarded_from_salon_id
     LEFT JOIN users gmu ON gmu.id = c.guest_marked_by
     ${where}
-    ORDER BY c.started_at DESC
+    ORDER BY c.started_at ${order}, c.id ${order}
     LIMIT ${limit}
   `).all(...params);
 
