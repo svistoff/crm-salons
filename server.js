@@ -581,6 +581,10 @@ app.get('/api/calls', (req, res) => {
   if (req.query.date_from) { conditions.push('c.started_at >= ?'); params.push(req.query.date_from); }
   if (req.query.date_to) { conditions.push('c.started_at <= ?'); params.push(req.query.date_to); }
 
+  // Лимит строк. По умолчанию 500 (как и раньше), но за выбранный в «Все
+  // звонки» период список нужно видеть целиком — клиент просит больше.
+  const limit = Math.min(Math.max(Number(req.query.limit) || 500, 1), 5000);
+
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   const rows = db.prepare(`
     SELECT c.*, s.name AS salon_name, a.name AS matched_admin_name, cl.name AS client_name,
@@ -595,7 +599,7 @@ app.get('/api/calls', (req, res) => {
     LEFT JOIN salons fs ON fs.id = c.forwarded_from_salon_id
     ${where}
     ORDER BY c.started_at DESC
-    LIMIT 500
+    LIMIT ${limit}
   `).all(...params);
 
   res.json(rows.map(formatCall));

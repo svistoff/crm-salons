@@ -483,6 +483,8 @@ async function rejectAdmin(id) { if (!confirm('Отклонить? Запись 
 // "Пропущенные" — не отдельный пункт меню, а переключатель вида на этой же
 // странице (см. callsView), чтобы не плодить лишние разделы в навигации.
 let callsFilter = {};
+// период (календарь) для «Все звонки»: пустые строки = без ограничения по датам
+let callsPeriod = { from: '', till: '' };
 let callsView = 'all'; // 'all' | 'missed' | 'numbers'
 let numberRankingPeriod = 'today';
 const CALLS_TABS = [['all','Все звонки'], ['missed','Пропущенные и перезвоны'], ['numbers','Рейтинг номеров объектов']];
@@ -495,13 +497,18 @@ RENDERERS.calls = async function renderCalls() {
     </div>
     ${callsView === 'all' ? `
     <div class="card row">
-      <select id="f-salon"><option value="">Все объекты</option>${SALONS.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select>
-      <select id="f-admin"><option value="">Все администраторы</option>${ADMINS.map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select>
+      <label>Период: с <input id="f-date-from" type="date" value="${callsPeriod.from}"></label>
+      <label>по <input id="f-date-till" type="date" value="${callsPeriod.till}"></label>
+      ${callsPeriod.from || callsPeriod.till ? '<button onclick="resetCallsPeriod()">Сбросить даты</button>' : '<span class="muted">без дат — последние 500 звонков</span>'}
+    </div>
+    <div class="card row">
+      <select id="f-salon"><option value="">Все объекты</option>${SALONS.map(s=>`<option value="${s.id}" ${String(callsFilter.salon_id||'')===String(s.id)?'selected':''}>${esc(s.name)}</option>`).join('')}</select>
+      <select id="f-admin"><option value="">Все администраторы</option>${ADMINS.map(a=>`<option value="${a.id}" ${String(callsFilter.admin_id||'')===String(a.id)?'selected':''}>${esc(a.name)}</option>`).join('')}</select>
       <select id="f-outcome"><option value="">Любой исход</option>
-        <option value="booking">Запись</option><option value="interest">Интерес</option>
-        <option value="callback">Перезвонить</option><option value="refusal">Отказ</option><option value="spam">Спам</option></select>
-      <select id="f-direction"><option value="">Вход/исход</option><option value="in">Входящие</option><option value="out">Исходящие</option></select>
-      <button onclick="applyCallsFilter()">Показать</button>
+        ${[['booking','Запись'],['interest','Интерес'],['callback','Перезвонить'],['refusal','Отказ'],['spam','Спам']].map(([v,l]) => `<option value="${v}" ${callsFilter.outcome===v?'selected':''}>${l}</option>`).join('')}</select>
+      <select id="f-direction"><option value="">Вход/исход</option>
+        ${[['in','Входящие'],['out','Исходящие']].map(([v,l]) => `<option value="${v}" ${callsFilter.direction===v?'selected':''}>${l}</option>`).join('')}</select>
+      <button class="primary" onclick="applyCallsFilter()">Показать</button>
     </div>` : ''}
     ${callsView === 'numbers' ? `
     <div class="card row">
@@ -520,6 +527,13 @@ function setCallsView(view) { callsView = view; RENDERERS.calls(); }
 function setNumberRankingPeriod(period) { numberRankingPeriod = period; loadNumberRanking(); }
 
 function applyCallsFilter() {
+  let from = document.getElementById('f-date-from').value;
+  let till = document.getElementById('f-date-till').value;
+  // указана только одна дата — считаем её одним днём, а не «весь период»
+  if (from && !till) till = from;
+  if (till && !from) from = till;
+  if (from && till && from > till) { const t = from; from = till; till = t; }
+  callsPeriod = { from, till };
   callsFilter = {
     salon_id: document.getElementById('f-salon').value,
     admin_id: document.getElementById('f-admin').value,
@@ -529,8 +543,22 @@ function applyCallsFilter() {
   loadCalls();
 }
 
+function resetCallsPeriod() {
+  callsPeriod = { from: '', till: '' };
+  RENDERERS.calls();
+}
+
 async function loadCalls() {
-  const qs = Object.entries(callsFilter).filter(([,v]) => v).map(([k,v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+  const params = { ...callsFilter };
+  if (callsPeriod.from) params.date_from = callsPeriod.from;
+  // started_at хранится как 'ГГГГ-ММ-ДД ЧЧ:ММ:СС', поэтому верхнюю границу
+  // берём на конец выбранного дня — иначе последний день периода выпадал бы
+  if (callsPeriod.till) params.date_to = callsPeriod.till + ' 23:59:59';
+  // без дат сервер отдаёт последние 500 звонков; за выбранный период
+  // показываем больше, чтобы список действительно был за весь период
+  const limit = (callsPeriod.from || callsPeriod.till) ? 5000 : 500;
+  params.limit = limit;
+  const qs = Object.entries(params).filter(([,v]) => v).map(([k,v]) => `${k}=${encodeURIComponent(v)}`).join('&');
   const calls = await api('/calls' + (qs ? '?' + qs : ''));
   const statusLabel = { new:'новый', processing:'обработка', done:'готово', error:'ошибка', missed:'пропущен', skipped:'без ответа', imported:'историческое (без ИИ)' };
   const rows = calls.map(c => `
@@ -543,7 +571,11 @@ async function loadCalls() {
           <td><span class="tag ${c.status}">${statusLabel[c.status]||c.status}</span></td>
           <td><button onclick="openCall(${c.id})">Открыть</button></td>
         </tr>`);
+  const periodText = (callsPeriod.from || callsPeriod.till)
+    ? ` · ${callsPeriod.from ? fmtDate(callsPeriod.from) : 'начало'} — ${callsPeriod.till ? fmtDate(callsPeriod.till) : 'сегодня'}`
+    : '';
   document.getElementById('calls-table').innerHTML = `
+    <div class="muted" style="margin-bottom:8px">Найдено звонков: ${calls.length}${periodText}${calls.length >= limit ? ` — показаны последние ${limit}, сузьте период или фильтры` : ''}</div>
     <table>
       <tr><th>Дата</th><th>Объект</th><th>Напр.</th><th>Телефон</th><th>Клиент</th><th>Администратор</th><th>Чек-лист</th><th>Исход</th><th>Статус</th><th></th></tr>
       ${paginatedRows(rows, 20)}
