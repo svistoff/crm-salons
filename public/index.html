@@ -562,18 +562,20 @@ function resetCallsPeriod() {
   RENDERERS.calls();
 }
 
-// Переключатель порядка: только иконка (без текста), чтобы не загромождать
-// шапку списка. Стрелка вниз — сначала новые (свежие сверху), стрелка вверх —
-// сначала старые. Подсветка показывает, что включён нестандартный порядок.
+// Переключатель порядка: компактная иконка рядом с заголовком «Дата» (без
+// текста, чтобы не раздувать шапку таблицы).
+// Стрелка вниз — сначала новые (свежие сверху), стрелка вверх — сначала старые;
+// в этом режиме кнопка подсвечена, чтобы было видно, что порядок нестандартный.
 function callsSortToggle() {
   const asc = callsSort === 'asc';
   const hint = asc ? 'Сначала старые звонки — нажмите, чтобы новые были сверху' : 'Сначала новые звонки — нажмите, чтобы старые были сверху';
   const arrow = asc
     ? '<path d="M8 13V3"/><path d="M3.5 7.5L8 3l4.5 4.5"/>'   // вверх: старые сверху
     : '<path d="M8 3v10"/><path d="M3.5 8.5L8 13l4.5-4.5"/>';  // вниз: новые сверху
-  return `<button class="${asc ? 'primary' : ''}" onclick="toggleCallsSort()" title="${hint}" aria-label="${hint}"
-    style="display:inline-flex;align-items:center;justify-content:center;padding:5px 7px;line-height:1">
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"
+  return `<button type="button" onclick="toggleCallsSort();return false;" title="${hint}" aria-label="${hint}"
+    class="${asc ? 'primary' : ''}"
+    style="display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;margin-left:4px;padding:2px 4px;line-height:1;font-weight:400">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"
       stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${arrow}</svg>
   </button>`;
 }
@@ -595,7 +597,16 @@ async function loadCalls() {
   params.limit = limit;
   params.order = callsSort;
   const qs = Object.entries(params).filter(([,v]) => v).map(([k,v]) => `${k}=${encodeURIComponent(v)}`).join('&');
-  const calls = await api('/calls' + (qs ? '?' + qs : ''));
+  let calls = await api('/calls' + (qs ? '?' + qs : ''));
+  // Страховка на клиенте: сервер уже отдаёт нужный порядок (order=asc|desc),
+  // но сортируем и здесь — чтобы переключатель работал даже если серверная
+  // часть не обновилась вместе со страницей. Сравнение по времени, при равном
+  // времени — по id.
+  const dir = callsSort === 'asc' ? 1 : -1;
+  calls = calls.slice().sort((a, b) => {
+    if (a.started_at === b.started_at) return (a.id - b.id) * dir;
+    return (a.started_at < b.started_at ? -1 : 1) * dir;
+  });
   const statusLabel = { new:'новый', processing:'обработка', done:'готово', error:'ошибка', missed:'пропущен', skipped:'без ответа', imported:'историческое (без ИИ)' };
   const rows = calls.map(c => `
         <tr>
@@ -613,10 +624,9 @@ async function loadCalls() {
   document.getElementById('calls-table').innerHTML = `
     <div class="row between" style="margin-bottom:8px">
       <div class="muted">Найдено звонков: ${calls.length}${periodText}${calls.length >= limit ? ` — показаны ${callsSort === 'asc' ? 'первые' : 'последние'} ${limit}, сузьте период или фильтры` : ''}</div>
-      ${callsSortToggle()}
     </div>
     <table>
-      <tr><th>Дата</th><th>Объект</th><th>Напр.</th><th>Телефон</th><th>Клиент</th><th>Администратор</th><th>Чек-лист</th><th>Исход</th><th>Статус</th><th></th></tr>
+      <tr><th style="white-space:nowrap">Дата ${callsSortToggle()}</th><th>Объект</th><th>Напр.</th><th>Телефон</th><th>Клиент</th><th>Администратор</th><th>Чек-лист</th><th>Исход</th><th>Статус</th><th></th></tr>
       ${paginatedRows(rows, 20)}
     </table>
     ${calls.length===0 ? '<p class="muted">Звонков нет</p>' : ''}
