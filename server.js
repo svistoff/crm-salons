@@ -706,26 +706,30 @@ app.get('/api/dashboard', auth.requireAdmin, (req, res) => {
     if (unmarked > 0) unclosedDays.push({ salon_id: s.id, salon_name: s.name, date: today, unmarked_count: unmarked });
   }
 
-  // рейтинг администраторов по Quality Score за последние 30 дней — только
-  // звонки, у которых вообще есть применимые пункты чек-листа (checklist_total > 0),
-  // и не звонки на анкетный/рекламный номер (см. ad_phone_numbers) — те оценены
-  // по отдельному чек-листу "Анкета" и не должны портить/улучшать общий рейтинг.
-  // Мастера (role='master') в рейтинг не попадают — они не администраторы.
-  const adminRanking = db.prepare(`
-    SELECT a.id, a.name, COUNT(c.id) AS calls_count,
+  // показатели по администраторам за последние 30 дней — только звонки, у
+  // которых вообще есть применимые пункты чек-листа (checklist_total > 0), и не
+  // звонки на анкетный/рекламный номер (см. ad_phone_numbers) — те оценены по
+  // отдельному чек-листу "Анкета" и не должны портить/улучшать общий балл.
+  // Считаем и мастеров: у них своя оценка нужна для карточки/истории, просто в
+  // рейтинг администраторов они не попадают (фильтр ниже, в JS-выборке).
+  const adminStats = db.prepare(`
+    SELECT a.id, a.name, a.role, COUNT(c.id) AS calls_count,
       AVG(c.checklist_score * 1.0 / c.checklist_total) AS avg_pct,
       SUM(CASE WHEN c.critical_errors IS NOT NULL THEN 1 ELSE 0 END) AS critical_count
     FROM admins a JOIN calls c ON c.matched_admin_id = a.id
     WHERE c.status = 'done' AND c.checklist_total > 0 AND c.started_at >= datetime('now', '-30 days')
-      AND a.role <> 'master'
       AND NOT EXISTS (SELECT 1 FROM ad_phone_numbers an WHERE an.phone = c.dialed_number)
     GROUP BY a.id
     ORDER BY avg_pct DESC
   `).all();
+  // рейтинг администраторов — без мастеров: у мастера другая роль, его звонки
+  // не должны влиять на сравнение администраторов между собой
+  const adminRanking = adminStats.filter(r => r.role !== 'master');
 
   res.json({
     missed_no_callback: missedNoCallback.map(formatCall), unconfirmed_admins: unconfirmedAdmins,
-    unclosed_days: unclosedDays, admin_ranking: adminRanking, critical_calls: criticalCalls.map(formatCall)
+    unclosed_days: unclosedDays, admin_ranking: adminRanking, admin_stats: adminStats,
+    critical_calls: criticalCalls.map(formatCall)
   });
 });
 

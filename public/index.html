@@ -1316,7 +1316,9 @@ async function openClient(id) {
 RENDERERS.admins = async function renderAdmins() {
   const [admins, dash] = await Promise.all([api('/admins'), api('/dashboard')]);
   ADMINS = admins;
-  const rankingById = new Map(dash.admin_ranking.map(r => [r.id, r]));
+  // показатели берём из admin_stats — там есть и администраторы, и мастера
+  // (у мастера оценка считается так же, просто в рейтинг он не входит)
+  const rankingById = new Map((dash.admin_stats || dash.admin_ranking).map(r => [r.id, r]));
   const main = document.getElementById('main');
   main.innerHTML = `
     <div class="row between"><h2>Администраторы</h2><button class="primary" onclick="showAdminForm()">+ Добавить вручную</button></div>
@@ -1332,8 +1334,8 @@ RENDERERS.admins = async function renderAdmins() {
           <td><a href="#" onclick="openAdminProfile(${a.id});return false">${esc(a.name)}</a></td>
           <td>${esc(a.worked_salons || '—')}</td>
           <td>${a.status==='confirmed' ? '<span class="tag done">подтверждён</span>' : '<span class="tag warn">не подтверждён</span>'}${isMaster ? ' <span class="tag">мастер</span>' : ''}</td>
-          <td>${isMaster ? '<span class="muted" title="Звонки мастера не входят в Quality Score администраторов">—</span>' : pct==null ? '<span class="muted">—</span>' : `<span style="font-weight:600;color:${qualityColor(pct)}">${pct}%</span>`}</td>
-          <td>${isMaster ? '<span class="muted">—</span>' : r && r.critical_count ? `<a href="#" onclick="openAdminProfile(${a.id});return false">⚠️${r.critical_count}</a>` : '—'}</td>
+          <td>${pct==null ? '<span class="muted">—</span>' : `<span style="font-weight:600;color:${qualityColor(pct)}">${pct}%</span>`}${isMaster && pct!=null ? '<div class="muted" style="font-size:11px">не в рейтинге</div>' : ''}</td>
+          <td>${r && r.critical_count ? `<a href="#" onclick="openAdminProfile(${a.id});return false">⚠️${r.critical_count}</a>` : '—'}${isMaster && r && r.critical_count ? '<div class="muted" style="font-size:11px">не в рейтинге</div>' : ''}</td>
           <td>${a.login_username ? esc(a.login_username) : '<span class="muted">нет</span>'}</td>
           <td>${esc(a.callout_phone||'—')}</td>
           <td class="row">
