@@ -229,7 +229,7 @@ CREATE TABLE IF NOT EXISTS visits (
   booking_id INTEGER REFERENCES bookings(id) ON DELETE SET NULL,
   visited_date TEXT NOT NULL, -- YYYY-MM-DD
   arrived INTEGER NOT NULL DEFAULT 1,
-  source TEXT NOT NULL DEFAULT 'walkin', -- booking | walkin
+  source TEXT NOT NULL DEFAULT 'walkin', -- booking | walkin | call (отметка «гость дошёл» в карточке звонка)
   created_by INTEGER REFERENCES users(id),
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -508,6 +508,29 @@ CREATE TABLE IF NOT EXISTS tracking_sites (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 `);
+
+// ===== Факт визита гостя после звонка (отметка контролёра/владельца) =====
+// Владелец слушает звонок и отмечает, что гость реально дошёл. Отметка живёт
+// на самом звонке (а не отдельной таблицей), потому что откуда пришёл гость —
+// это атрибуты звонка: dialed_number (анкета или прямой номер салона),
+// salon_id и started_at (день звонка — к нему и привязываем отметку).
+// NULL — не отмечено (в статистике ничего не меняется), 'came' — дошёл,
+// 'no_show' — не дошёл (можно передумать и снять отметку).
+const callColumns5 = db.prepare("PRAGMA table_info(calls)").all().map(c => c.name);
+if (!callColumns5.includes('guest_status')) {
+  db.exec(`
+    ALTER TABLE calls ADD COLUMN guest_status TEXT;
+    ALTER TABLE calls ADD COLUMN guest_marked_at TEXT;
+    ALTER TABLE calls ADD COLUMN guest_marked_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+    CREATE INDEX IF NOT EXISTS idx_calls_guest_status ON calls(guest_status);
+  `);
+}
+// визит, созданный автоматически по отметке «гость дошёл» — чтобы отметку
+// можно было отменить (вместе с визитом) и чтобы не задвоить гостя
+const visitColumns = db.prepare("PRAGMA table_info(visits)").all().map(c => c.name);
+if (!visitColumns.includes('call_id')) {
+  db.exec('ALTER TABLE visits ADD COLUMN call_id INTEGER REFERENCES calls(id) ON DELETE SET NULL');
+}
 
 // первичный владелец, если пользователей ещё нет
 const usersCount = db.prepare('SELECT COUNT(*) AS c FROM users').get().c;

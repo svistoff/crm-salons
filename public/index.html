@@ -338,13 +338,16 @@ async function loadDashboardStats() {
         не дозвонились: <b style="color:var(--danger)">${total('missed') - total('called_back')}</b></div>
         <p class="muted" style="margin:6px 0 0">Считаются только входящие звонки гостей, каждый звонок отдельно. «Перезвонили» — часть пропущенных, которым потом перезвонили.</p>
         <h4 style="margin:16px 0 6px">Откуда входящие</h4>
-        <div style="overflow-x:auto"><table><tr><th>Салон</th><th>Входящих</th><th>Напрямую</th><th>С анкет</th><th>Пропущено напрямую</th><th>Пропущено с анкет</th></tr>
+        <div style="overflow-x:auto"><table><tr><th>Салон</th><th>Входящих</th><th>Напрямую</th><th>С анкет</th><th>Пропущено напрямую</th><th>Пропущено с анкет</th><th title="Гости, которые реально дошли — по отметкам в карточках звонков (включая перезвоны)">Гостей дошло</th><th title="Из них пришли после звонка на номер анкеты">из них с анкет</th></tr>
           ${stats.map(s => `<tr><td>${esc(s.salon_name)}</td><td><b>${s.calls}</b></td><td>${s.calls - s.from_ads}</td><td>${s.from_ads}</td>
-            <td style="color:var(--danger)">${(s.missed - s.from_ads_missed) || ''}</td><td style="color:var(--danger)">${s.from_ads_missed || ''}</td></tr>`).join('')}
+            <td style="color:var(--danger)">${(s.missed - s.from_ads_missed) || ''}</td><td style="color:var(--danger)">${s.from_ads_missed || ''}</td>
+            <td style="color:var(--ok);font-weight:600">${s.guests_came || ''}</td><td>${s.guests_came_from_ads || ''}</td></tr>`).join('')}
           <tr style="font-weight:700;border-top:2px solid var(--border)"><td>Итого</td><td>${total('calls')}</td><td>${total('calls') - total('from_ads')}</td><td>${total('from_ads')}</td>
-            <td>${(total('missed') - total('from_ads_missed')) || ''}</td><td>${total('from_ads_missed') || ''}</td></tr>
+            <td>${(total('missed') - total('from_ads_missed')) || ''}</td><td>${total('from_ads_missed') || ''}</td>
+            <td style="color:var(--ok)">${total('guests_came')}</td><td>${total('guests_came_from_ads')}</td></tr>
         </table></div>
-        <p class="muted" style="margin:6px 0 0">«С анкет» — звонки на номера из Настройки → «Номера и анкеты», «Напрямую» — на номера салона, SIM и общие меню.</p>` : '');
+        <p class="muted" style="margin:6px 0 0">«С анкет» — звонки на номера из Настройки → «Номера и анкеты», «Напрямую» — на номера салона, SIM и общие меню.
+          «Гостей дошло» — отметки «гость дошёл» в карточках звонков (контролёр послушал разговор и подтвердил визит), считаются и перезвоны; звонок без отметки в статистике гостей не участвует.</p>` : '');
 }
 
 // За один день график по дням не показываем — это одна точка,
@@ -514,6 +517,8 @@ RENDERERS.calls = async function renderCalls() {
         ${[['booking','Запись'],['interest','Интерес'],['callback','Перезвонить'],['refusal','Отказ'],['spam','Спам']].map(([v,l]) => `<option value="${v}" ${callsFilter.outcome===v?'selected':''}>${l}</option>`).join('')}</select>
       <select id="f-direction"><option value="">Вход/исход</option>
         ${[['in','Входящие'],['out','Исходящие']].map(([v,l]) => `<option value="${v}" ${callsFilter.direction===v?'selected':''}>${l}</option>`).join('')}</select>
+      <select id="f-guest"><option value="">Гость: любой</option>
+        ${[['none','Гость не отмечен'],['came','Гость дошёл'],['no_show','Не дошёл']].map(([v,l]) => `<option value="${v}" ${callsFilter.guest_status===v?'selected':''}>${l}</option>`).join('')}</select>
       <button class="primary" onclick="applyCallsFilter()">Показать</button>
     </div>` : ''}
     ${callsView === 'numbers' ? `
@@ -544,7 +549,8 @@ function applyCallsFilter() {
     salon_id: document.getElementById('f-salon').value,
     admin_id: document.getElementById('f-admin').value,
     outcome: document.getElementById('f-outcome').value,
-    direction: document.getElementById('f-direction').value
+    direction: document.getElementById('f-direction').value,
+    guest_status: document.getElementById('f-guest').value
   };
   loadCalls();
 }
@@ -569,7 +575,7 @@ async function loadCalls() {
   const statusLabel = { new:'новый', processing:'обработка', done:'готово', error:'ошибка', missed:'пропущен', skipped:'без ответа', imported:'историческое (без ИИ)' };
   const rows = calls.map(c => `
         <tr>
-          <td>${esc(c.started_at)}</td><td>${salonCell(c)}${c.is_ad_call ? ' <span class="tag">анкета</span>' : ''}</td><td>${c.direction==='in'?'вх':'исх'}</td>
+          <td>${esc(c.started_at)}${c.guest_status === 'came' ? ' <span class="tag done" title="Гость дошёл — отмечено контролёром">✅</span>' : c.guest_status === 'no_show' ? ' <span class="tag error" title="Гость не дошёл">✕</span>' : ''}</td><td>${salonCell(c)}${c.is_ad_call ? ' <span class="tag">анкета</span>' : ''}</td><td>${c.direction==='in'?'вх':'исх'}</td>
           <td>${esc(c.caller_phone||'—')}</td><td>${esc(c.client_name||'—')}</td>
           <td>${esc(c.matched_admin_name || c.detected_admin_name || '—')}</td>
           <td>${qualityBadge(c.checklist_score, c.checklist_total)}</td>
@@ -608,6 +614,41 @@ function checklistStatusOf(i) {
   if (i.state === 'no') return 'FAIL';
   return 'UNCERTAIN';
 }
+// «Гость дошёл» — отметка контролёра/владельца прямо в карточке звонка.
+// Кнопка одна: нажал — гость дошёл, это уходит в статистику по номеру, на
+// который звонили (анкета или основной номер салона) и по дню звонка.
+// Не нажата — статистика остаётся прежней. Если нажали случайно, отметку можно
+// снять или сменить на «не дошёл».
+function guestBlock(c) {
+  const st = c.guest_status;
+  const marked = c.guest_marked_at ? `отметил ${esc(c.guest_marked_by_name || 'владелец')} · ${esc(c.guest_marked_at)}` : '';
+  const buttons = st === 'came'
+    ? `<span class="tag done">✅ дошёл</span>
+       <button onclick="markGuest(${c.id}, null)">Отменить отметку</button>
+       <button onclick="markGuest(${c.id}, 'no_show')">Не дошёл</button>`
+    : st === 'no_show'
+      ? `<span class="tag error">не дошёл</span>
+         <button class="ok" onclick="markGuest(${c.id}, 'came')">✅ Гость дошёл</button>
+         <button onclick="markGuest(${c.id}, null)">Сбросить</button>`
+      : `<button class="ok" onclick="markGuest(${c.id}, 'came')">✅ Гость дошёл</button>
+         <span class="muted">не отмечено — в статистике не учитывается</span>`;
+  return `<div style="background:#f5f7fb;border-radius:10px;padding:10px 14px;margin:8px 0">
+    <b>👤 Гость дошёл?</b>
+    <div class="row" style="margin-top:6px;flex-wrap:wrap">${buttons}</div>
+    <div class="muted" style="margin-top:6px">Отметка идёт в статистику по номеру, на который звонил гость
+      (${c.is_ad_call ? 'анкета' : 'прямой номер салона'}), и по дню звонка — ${esc((c.started_at || '').slice(0, 10))}.
+      ${marked ? `<br>${marked}.` : ''}</div>
+  </div>`;
+}
+
+async function markGuest(callId, status) {
+  try {
+    await api(`/calls/${callId}/guest`, { method: 'PUT', body: { status } });
+    await openCall(callId); // перерисовать карточку с новым состоянием
+    if (typeof loadCalls === 'function' && document.getElementById('f-guest')) loadCalls();
+  } catch (e) { alert(e.message); }
+}
+
 const CLIENT_TYPE_LABEL = { NEW: 'новый клиент', RETURNING: 'повторный клиент', UNKNOWN: 'неизвестно' };
 const CLIENT_INTENT_LABEL = { INFORMATION: 'уточняет информацию', CONSIDERING: 'думает', READY_TO_BOOK: 'готов записаться', READY_TO_VISIT: 'готов приехать', COMPLAINT: 'жалоба', OTHER: 'другое' };
 
@@ -649,6 +690,7 @@ async function openCall(id) {
         <p class="muted">Набранный номер: ${esc(c.dialed_number || '—')} · Тип объекта / чек-лист: ${c.is_ad_call ? 'анкета (рекламный номер)' : (c.salon_type==='sauna'?'сауна':'салон')}</p>
         ${scenarioLine ? `<p class="muted">Сценарий: ${scenarioLine}</p>` : ''}
         ${trackingBlock(c.tracking, c.tracking_site)}
+        ${guestBlock(c)}
         ${c.recording_url ? `<audio controls preload="none" src="${esc(c.recording_url)}" style="width:100%;margin:8px 0"></audio>` : ''}
 
         <div class="row">
@@ -2123,15 +2165,23 @@ function adQueryString() {
 async function loadAdReportTab() {
   const { rows, from, till } = await api('/ad-numbers/report?' + adQueryString());
   const total = rows.reduce((sum, r) => sum + r.calls, 0);
+  const totalCame = rows.reduce((sum, r) => sum + (r.guests_came || 0), 0);
   const periodText = `${fmtDate(from.slice(0, 10))} — ${fmtDate(till.slice(0, 10))}`;
   document.getElementById('ad-report-chart').innerHTML = (rows.length
-    ? `<div style="font-size:16px;margin-bottom:12px"><b>Итого на все анкеты: ${total}</b> <span class="muted">звонков за ${periodText}</span></div>` : '')
+    ? `<div style="font-size:16px;margin-bottom:12px"><b>Итого на все анкеты: ${total}</b> <span class="muted">звонков за ${periodText}</span>
+        <span class="muted"> · гостей дошло: <b style="color:var(--ok)">${totalCame}</b>${total ? ` (${Math.round(totalCame / total * 100)}%)` : ''}</span></div>` : '')
     + renderAdReportChart(rows);
   document.getElementById('ad-report-table').innerHTML = `
-    <tr><th>Метка</th><th>Номер</th><th>Заметка</th><th>Звонков</th></tr>
-    ${rows.map(r => `<tr><td>${esc(r.label)}</td><td>${esc(r.phone)}</td><td>${noteOrLink(r.note)}</td><td>${r.calls}</td></tr>`).join('')
-      || '<tr><td colspan="4" class="muted">Номеров не добавлено</td></tr>'}
-    ${rows.length ? `<tr style="font-weight:700;border-top:2px solid var(--border)"><td colspan="3">Итого (${rows.length} анкет, ${periodText})</td><td>${total}</td></tr>` : ''}`;
+    <tr><th>Метка</th><th>Номер</th><th>Заметка</th><th>Звонков</th><th>Гостей дошло</th><th title="Гости, которые реально дошли (отметка в карточке звонка) / звонки на эту анкету">Конверсия</th></tr>
+    ${rows.map(r => {
+      const came = r.guests_came || 0;
+      return `<tr><td>${esc(r.label)}</td><td>${esc(r.phone)}</td><td>${noteOrLink(r.note)}</td><td>${r.calls}</td>
+        <td style="color:var(--ok);font-weight:600">${came || ''}</td>
+        <td>${r.calls ? Math.round(came / r.calls * 100) + '%' : '—'}</td></tr>`;
+    }).join('')
+      || '<tr><td colspan="6" class="muted">Номеров не добавлено</td></tr>'}
+    ${rows.length ? `<tr style="font-weight:700;border-top:2px solid var(--border)"><td colspan="3">Итого (${rows.length} анкет, ${periodText})</td><td>${total}</td>
+      <td style="color:var(--ok)">${totalCame}</td><td>${total ? Math.round(totalCame / total * 100) + '%' : '—'}</td></tr>` : ''}`;
 }
 async function loadAdDailyTab() {
   const daily = await api('/ad-numbers/daily-breakdown?' + adQueryString());
@@ -2146,12 +2196,19 @@ function renderAdDailyTable(data) {
   if (!data.rows.length) return '<p class="muted">Список номеров пуст — добавьте номера выше</p>';
   const isWeekend = d => { const wd = new Date(d + 'T00:00:00Z').getUTCDay(); return wd === 0 || wd === 6; };
   const sticky = 'position:sticky;left:0;background:#fff;z-index:1';
-  const header = `<tr><th style="${sticky}">Анкета</th>${data.days.map(d => `<th style="text-align:center;${isWeekend(d)?'background:#fff6e0':''}">${d.slice(8,10)}.${d.slice(5,7)}</th>`).join('')}</tr>`;
+  const header = `<tr><th style="${sticky}">Анкета</th><th style="text-align:center">Звонков</th><th style="text-align:center" title="Гостей дошло — по отметкам в карточках звонков">Дошли</th>${data.days.map(d => `<th style="text-align:center;${isWeekend(d)?'background:#fff6e0':''}">${d.slice(8,10)}.${d.slice(5,7)}</th>`).join('')}</tr>`;
   const rows = data.rows.map(r => {
-    const cells = r.counts.map((c, i) => `<td style="text-align:center;${isWeekend(data.days[i])?'background:#fffaf0':''}">${c || ''}</td>`).join('');
-    return `<tr><td style="${sticky}">${esc(r.label)}<div class="muted" style="font-size:11px">${esc(r.phone)}</div></td>${cells}</tr>`;
+    // в клетке дня — звонки, ниже мелко — сколько из них дошли (✅)
+    const cells = r.counts.map((c, i) => {
+      const came = (r.came || [])[i] || 0;
+      return `<td style="text-align:center;${isWeekend(data.days[i])?'background:#fffaf0':''}">${c || ''}${came ? `<div style="font-size:10px;color:var(--ok)">✅${came}</div>` : ''}</td>`;
+    }).join('');
+    const totalCalls = r.counts.reduce((s, v) => s + v, 0);
+    const totalCame = (r.came || []).reduce((s, v) => s + v, 0);
+    return `<tr><td style="${sticky}">${esc(r.label)}<div class="muted" style="font-size:11px">${esc(r.phone)}</div></td>
+      <td style="text-align:center"><b>${totalCalls}</b></td><td style="text-align:center;color:var(--ok);font-weight:600">${totalCame || ''}</td>${cells}</tr>`;
   }).join('');
-  return `<div style="overflow-x:auto"><table style="min-width:${360 + data.days.length * 44}px">${header}${rows}</table></div>`;
+  return `<div style="overflow-x:auto"><table style="min-width:${520 + data.days.length * 44}px">${header}${rows}</table></div>`;
 }
 
 function noteOrLink(note) {
@@ -2481,6 +2538,13 @@ async function renderDynamics(el) {
       : `<td style="text-align:center">${dynMoney(d.spend[i]) || '—'}</td>`).join('')}</tr>`;
   const costRow = `<tr><td style="${sticky}"><b>Цена звонка с анкеты</b></td>${d.periods.map((p, i) =>
     `<td style="text-align:center">${d.spend[i] != null && d.totals[i].total ? dynMoney(d.spend[i] / d.totals[i].total) + ' ₽' : '—'}</td>`).join('')}</tr>`;
+  // гости, которые реально дошли — по отметкам в карточках звонков. Цена гостя
+  // важнее цены звонка: она показывает, сколько стоит пришедший человек.
+  const cameArr = d.came || [];
+  const cameRow = `<tr><td style="${sticky}"><b>Гостей дошло</b><div class="muted" style="font-size:11px">по отметкам в карточках звонков</div></td>${d.periods.map((p, i) =>
+    `<td style="text-align:center"><b style="color:var(--ok)">${cameArr[i] || '·'}</b>${d.totals[i].total ? `<div class="muted" style="font-size:11px">${Math.round((cameArr[i] || 0) / d.totals[i].total * 100)}%</div>` : ''}</td>`).join('')}</tr>`;
+  const guestCostRow = `<tr><td style="${sticky}"><b>Цена гостя</b></td>${d.periods.map((p, i) =>
+    `<td style="text-align:center">${d.spend[i] != null && cameArr[i] ? dynMoney(d.spend[i] / cameArr[i]) + ' ₽' : '—'}</td>`).join('')}</tr>`;
 
   const maxV = Math.max(1, ...d.totals.map(t => t.total));
   const bars = d.totals.map((t, i) => `<div onclick="selectDynPeriod('${d.periods[i].key}')" title="Показать итоги за этот период" style="flex:1;min-width:52px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:160px;cursor:pointer;border-radius:6px;${i === sel ? selStyle : ''}">
@@ -2509,6 +2573,8 @@ async function renderDynamics(el) {
       ${kpi('Звонков с анкет', selCalls, selName + (selP.full ? '' : ' · ещё идёт'))}
       ${kpi('Потрачено на анкеты', selSpend != null ? dynMoney(selSpend) + ' ₽' : '—', selSpend != null ? selName : 'сумма ещё не вписана')}
       ${kpi('Цена звонка с анкеты', selSpend != null && selCalls ? dynMoney(selSpend / selCalls) + ' ₽' : '—', selName)}
+      ${kpi('Гостей дошло', cameArr[sel] || 0, selCalls ? Math.round((cameArr[sel] || 0) / selCalls * 100) + '% от звонков с анкет' : 'нет звонков')}
+      ${kpi('Цена гостя', selSpend != null && cameArr[sel] ? dynMoney(selSpend / cameArr[sel]) + ' ₽' : '—', selSpend == null ? 'сумма ещё не вписана' : 'расход / дошедшие гости')}
     </div>
     <p class="muted" style="margin:-6px 0 14px">Итоги — за ${dynGranularity === 'week' ? 'выбранную неделю' : 'выбранный месяц'}. Нажмите на столбик графика или на ${dynGranularity === 'week' ? 'неделю' : 'месяц'} в таблице, чтобы посмотреть другой.</p>
     <div class="card">
@@ -2518,9 +2584,10 @@ async function renderDynamics(el) {
     <div class="card">
       <h3 style="margin-top:0">По салонам</h3>
       ${d.salons.length ? `<div class="dyn-scroll" style="overflow-x:auto"><table style="min-width:${200 + n * 92}px">
-        ${head}${salonRows}${totalRow}${spendRow}${costRow}
+        ${head}${salonRows}${totalRow}${cameRow}${spendRow}${costRow}${guestCostRow}
       </table></div>` : '<p class="muted">Звонков с анкет за период нет.</p>'}
       <p class="muted">Входящие звонки на номера из Настройки → «Номера и анкеты»; салон — тот, что выбран у номера анкеты. Под числом — изменение к ${unit}.
+        «Гостей дошло» — отметки «гость дошёл» в карточках звонков, считаются и перезвоны; без отметки звонок в этой строке не участвует.
         ${dynGranularity === 'week' ? 'Сумму на все анкеты вписывайте в конце недели — сохраняется сразу.' : 'Расход за месяц — сумма недель, понедельник которых приходится на этот месяц. Вписывать суммы — в режиме «По неделям».'}</p>
     </div>`;
   // самые свежие периоды справа — сразу показываем их

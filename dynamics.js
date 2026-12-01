@@ -80,20 +80,31 @@ function computeDynamics(query) {
 
   // только входящие звонки на номера из пула анкет (Настройки -> «Номера и анкеты»)
   const calls = db.prepare(`
-    SELECT c.salon_id, substr(c.started_at, 1, 10) AS day
-    FROM calls c WHERE c.direction = 'in' AND c.started_at >= ? AND c.started_at <= ?
+    SELECT c.salon_id, c.id, c.started_at, substr(c.started_at, 1, 10) AS day,
+      c.guest_status, cb.id AS root_id
+    FROM calls c
+    LEFT JOIN calls cb ON cb.id = c.callback_call_id
+    WHERE c.direction = 'in' AND c.started_at >= ? AND c.started_at <= ?
       AND EXISTS (SELECT 1 FROM ad_phone_numbers an WHERE an.phone = c.dialed_number)
   `).all(from + ' 00:00:00', till + ' 23:59:59');
 
   const empty = () => periods.map(() => ({ total: 0 }));
   const bySalon = new Map();
   const totals = empty();
+  // гости, которые реально дошли (отметка в карточке звонка) — тоже по анкетам;
+  // считаем по «корневому» звонку перезвона, чтобы один гость не посчитался дважды
+  const came = empty();
+  const seenGuests = new Set();
   for (const c of calls) {
     const i = bucket(c.day);
     if (i === undefined) continue;
     if (!bySalon.has(c.salon_id)) bySalon.set(c.salon_id, empty());
     const cell = bySalon.get(c.salon_id)[i];
     cell.total++; totals[i].total++;
+    if (c.guest_status === 'came') {
+      const key = `${c.root_id || c.id}|${i}`;
+      if (!seenGuests.has(key)) { seenGuests.add(key); came[i].total++; }
+    }
   }
   const salons = db.prepare('SELECT id, name FROM salons ORDER BY name').all()
     .filter(s => bySalon.has(s.id))
@@ -116,7 +127,8 @@ function computeDynamics(query) {
   const cut = arr => arr.slice(skip);
   return {
     granularity, from: periods[skip].from, till, periods: cut(periods),
-    salons: salons.map(s => ({ ...s, cells: cut(s.cells) })), totals: cut(totals), spend: cut(spend)
+    salons: salons.map(s => ({ ...s, cells: cut(s.cells) })), totals: cut(totals), spend: cut(spend),
+    came: cut(came).map(c => c.total)
   };
 }
 
@@ -167,6 +179,10 @@ router.get('/print', (req, res) => {
   const total = `<tr class="total"><td class="name">Всего с анкет</td>${d.totals.map((c, i) => cell(c, prevOf(d.totals, i), i)).join('')}</tr>`;
   const spendRow = `<tr><td class="name">Потрачено на анкеты</td>${d.spend.map((v, i) => `<td class="${i === sel ? 'sel' : ''}">${money(v)}</td>`).join('')}</tr>`;
   const costRow = `<tr><td class="name">Цена звонка с анкеты</td>${d.spend.map((v, i) => `<td class="${i === sel ? 'sel' : ''}">${v != null && d.totals[i].total ? money(v / d.totals[i].total) : '—'}</td>`).join('')}</tr>`;
+  // гости, которые реально дошли (отметка в карточке звонка), и цена гостя —
+  // главный показатель для шефа: сколько стоит не звонок, а пришедший человек
+  const cameRow = `<tr><td class="name">Гостей дошло</td>${(d.came || []).map((v, i) => `<td class="${i === sel ? 'sel' : ''}"><b>${v || '·'}</b>${d.totals[i].total ? `<div class="ch">${Math.round(v / d.totals[i].total * 100)}%</div>` : ''}</td>`).join('')}</tr>`;
+  const guestCostRow = `<tr><td class="name">Цена гостя</td>${d.spend.map((v, i) => `<td class="${i === sel ? 'sel' : ''}">${v != null && (d.came || [])[i] ? money(v / d.came[i]) : '—'}</td>`).join('')}</tr>`;
 
   res.send(`<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Отчёт для шефа — ${esc(name)}</title>
 <style>
@@ -201,12 +217,14 @@ router.get('/print', (req, res) => {
   <div>Звонков с анкет<b>${calls}</b>${prevChange == null ? '' : `<span class="ch ${prevChange > 0 ? 'up' : prevChange < 0 ? 'down' : ''}">${prevChange > 0 ? '▲' : prevChange < 0 ? '▼' : ''}${Math.abs(prevChange)}% к ${week ? 'прошлой неделе' : 'прошлому месяцу'}</span>`}</div>
   <div>Потрачено на анкеты<b>${money(spend)}</b></div>
   <div>Цена звонка с анкеты<b>${spend != null && calls ? money(spend / calls) : '—'}</b></div>
+  <div>Гостей дошло<b>${(d.came || [])[sel] || 0}</b>${calls ? `<span class="ch">${Math.round(((d.came || [])[sel] || 0) / calls * 100)}% от звонков</span>` : ''}</div>
+  <div>Цена гостя<b>${spend != null && (d.came || [])[sel] ? money(spend / d.came[sel]) : '—'}</b></div>
 </div>
 <h2>Звонки с анкет ${week ? 'по неделям' : 'по месяцам'}</h2>
 <div class="chart">${bars}</div>
 <h2>По салонам</h2>
-<table><tr><th style="text-align:left">Салон</th>${th}</tr>${rows}${total}${spendRow}${costRow}</table>
-<p class="muted">Входящие звонки на номера анкет; салон — тот, что выбран у номера анкеты. Выделен период, за который итоги вверху.${week ? '' : ' Расход за месяц — сумма недель, понедельник которых приходится на этот месяц.'}</p>
+<table><tr><th style="text-align:left">Салон</th>${th}</tr>${rows}${total}${cameRow}${spendRow}${costRow}${guestCostRow}</table>
+<p class="muted">Входящие звонки на номера анкет; салон — тот, что выбран у номера анкеты. «Гостей дошло» — отметки «гость дошёл» в карточках звонков (контролёр послушал разговор и подтвердил визит), считаются и перезвоны. Выделен период, за который итоги вверху.${week ? '' : ' Расход за месяц — сумма недель, понедельник которых приходится на этот месяц.'}</p>
 <button onclick="window.print()">Сохранить в PDF</button>
 </body></html>`);
 });

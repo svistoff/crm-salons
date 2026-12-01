@@ -216,13 +216,18 @@ async function renderSalonReport(salonId, period) {
   const none = db.prepare(`SELECT COUNT(*) AS c FROM calls WHERE salon_id=? AND direction='in' AND is_answered=0 AND callback_status='none' AND started_at >= ?`).get(salonId, since).c;
   const bookings = calls.filter(c => c.outcome === 'booking').length;
   const conversion = calls.length ? Math.round((bookings / calls.length) * 100) : 0;
+  // гости, которые реально дошли (отметка владельца в карточке звонка) —
+  // в отличие от outcome='booking', где ИИ только услышал про запись
+  const guestCame = new Set(calls.filter(c => c.guest_status === 'came').map(c => c.callback_call_id || c.id)).size;
+  const guestCameAds = new Set(calls.filter(c => c.guest_status === 'came' && c.is_ad_call).map(c => c.callback_call_id || c.id)).size;
   const incoming = calls.filter(c => c.direction === 'in');
   const sourceRow = (label, list) => {
     const miss = list.filter(c => !c.is_answered).length;
     const book = list.filter(c => c.outcome === 'booking').length;
-    return `<tr><td>${label}</td><td>${list.length}</td><td>${list.length - miss}</td><td>${miss}</td><td>${book}</td></tr>`;
+    const came = new Set(list.filter(c => c.guest_status === 'came').map(c => c.callback_call_id || c.id)).size;
+    return `<tr><td>${label}</td><td>${list.length}</td><td>${list.length - miss}</td><td>${miss}</td><td>${book}</td><td>${came}</td></tr>`;
   };
-  const sourceTable = `<table><tr><th>Откуда</th><th>Входящих</th><th>Принято</th><th>Пропущено</th><th>Записей</th></tr>
+  const sourceTable = `<table><tr><th>Откуда</th><th>Входящих</th><th>Принято</th><th>Пропущено</th><th>Записей (ИИ)</th><th>Гостей дошло</th></tr>
     ${sourceRow('Напрямую (номера салона, SIM, меню)', incoming.filter(c => !c.is_ad_call))}
     ${sourceRow('С анкет (номера из пула)', incoming.filter(c => c.is_ad_call))}
     ${sourceRow('<b>Всего</b>', incoming)}</table>`;
@@ -257,7 +262,9 @@ async function renderSalonReport(salonId, period) {
     <h2>KPI</h2>${kpiBlock([
       ['Звонков', calls.length], ['Пропущено', missed],
       ['Перезвонили вовремя', onTime], ['Перезвонили позже', late], ['Не перезвонили', none],
-      ['Конверсия в запись', conversion + '%']
+      ['Конверсия в запись (ИИ)', conversion + '%'],
+      ['Гостей дошло', guestCame + (incoming.length ? ` (${Math.round(guestCame / incoming.length * 100)}% от входящих)` : '')],
+      ['Из них с анкет', guestCameAds]
     ])}
     <h2>Откуда входящие звонки</h2>${sourceTable}
     <h2>Администраторы, принимавшие звонки</h2>

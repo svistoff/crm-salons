@@ -318,10 +318,15 @@ app.get('/api/ad-numbers/report', auth.requireAdmin, (req, res) => {
     const period = ['today', 'week', 'month'].includes(req.query.period) ? req.query.period : 'week';
     ({ from, till } = periodBounds(period, getTzOffset()));
   }
+  // guests_came — гости, которые реально дошли после звонка на эту анкету
+  // (отметка владельца в карточке звонка). Звонок на анкету — источник трафика,
+  // поэтому конверсия считается от звонков, а не от записей ИИ.
   const rows = db.prepare(`
-    SELECT an.id, an.phone, an.label, an.note, COUNT(c.id) AS calls
+    SELECT an.id, an.phone, an.label, an.note, COUNT(c.id) AS calls,
+      COUNT(DISTINCT CASE WHEN c.guest_status = 'came' THEN COALESCE(cb.id, c.id) END) AS guests_came
     FROM ad_phone_numbers an
     LEFT JOIN calls c ON c.dialed_number = an.phone AND c.started_at >= ? AND c.started_at <= ?
+    LEFT JOIN calls cb ON cb.id = c.callback_call_id
     GROUP BY an.id
     ORDER BY calls DESC, an.label
   `).all(from, till);
@@ -366,9 +371,11 @@ app.get('/api/ad-numbers/daily-breakdown', auth.requireAdmin, (req, res) => {
   }
   const numbers = db.prepare('SELECT * FROM ad_phone_numbers ORDER BY label, phone').all();
   const rows = db.prepare(`
-    SELECT an.id AS ad_id, substr(c.started_at,1,10) AS day, COUNT(*) AS calls
+    SELECT an.id AS ad_id, substr(c.started_at,1,10) AS day, COUNT(*) AS calls,
+      COUNT(DISTINCT CASE WHEN c.guest_status = 'came' THEN COALESCE(cb.id, c.id) END) AS came
     FROM ad_phone_numbers an
     JOIN calls c ON c.dialed_number = an.phone AND c.started_at >= ? AND c.started_at <= ?
+    LEFT JOIN calls cb ON cb.id = c.callback_call_id
     GROUP BY an.id, day
   `).all(from, till);
 
@@ -378,9 +385,11 @@ app.get('/api/ad-numbers/daily-breakdown', auth.requireAdmin, (req, res) => {
   while (cur <= end) { days.push(cur.toISOString().slice(0, 10)); cur.setUTCDate(cur.getUTCDate() + 1); }
 
   const countsByKey = new Map(rows.map(r => [`${r.ad_id}|${r.day}`, r.calls]));
+  const cameByKey = new Map(rows.map(r => [`${r.ad_id}|${r.day}`, r.came]));
   const table = numbers.map(n => ({
     id: n.id, label: n.label, phone: n.phone, note: n.note,
-    counts: days.map(d => countsByKey.get(`${n.id}|${d}`) || 0)
+    counts: days.map(d => countsByKey.get(`${n.id}|${d}`) || 0),
+    came: days.map(d => cameByKey.get(`${n.id}|${d}`) || 0)
   }));
   res.json({ from, till, days, rows: table });
 });
@@ -604,6 +613,13 @@ app.get('/api/calls', (req, res) => {
   if (req.query.callback_status) { conditions.push('c.callback_status = ?'); params.push(req.query.callback_status); }
   if (req.query.date_from) { conditions.push('c.started_at >= ?'); params.push(req.query.date_from); }
   if (req.query.date_to) { conditions.push('c.started_at <= ?'); params.push(req.query.date_to); }
+  // фильтр по отметке «гость дошёл»: came | no_show | none (ещё не отмечено).
+  // Нужен контролёру, чтобы разбирать очередь звонков, а не искать их вручную.
+  if (req.query.guest_status === 'came' || req.query.guest_status === 'no_show') {
+    conditions.push('c.guest_status = ?'); params.push(req.query.guest_status);
+  } else if (req.query.guest_status === 'none') {
+    conditions.push("c.guest_status IS NULL AND c.direction = 'in'");
+  }
 
   // Лимит строк. По умолчанию 500 (как и раньше), но за выбранный в «Все
   // звонки» период список нужно видеть целиком — клиент просит больше.
@@ -613,7 +629,8 @@ app.get('/api/calls', (req, res) => {
   const rows = db.prepare(`
     SELECT c.*, s.name AS salon_name, a.name AS matched_admin_name, cl.name AS client_name,
       EXISTS(SELECT 1 FROM ad_phone_numbers an WHERE an.phone = c.dialed_number) AS is_ad_call,
-      cb.salon_id AS callback_salon_id, cbs.name AS callback_salon_name, fs.name AS forwarded_from_name
+      cb.salon_id AS callback_salon_id, cbs.name AS callback_salon_name, fs.name AS forwarded_from_name,
+      gmu.full_name AS guest_marked_by_name
     FROM calls c
     JOIN salons s ON s.id = c.salon_id
     LEFT JOIN admins a ON a.id = c.matched_admin_id
@@ -621,6 +638,7 @@ app.get('/api/calls', (req, res) => {
     LEFT JOIN calls cb ON cb.id = c.callback_call_id
     LEFT JOIN salons cbs ON cbs.id = cb.salon_id
     LEFT JOIN salons fs ON fs.id = c.forwarded_from_salon_id
+    LEFT JOIN users gmu ON gmu.id = c.guest_marked_by
     ${where}
     ORDER BY c.started_at DESC
     LIMIT ${limit}
@@ -633,11 +651,12 @@ app.get('/api/calls/:id', (req, res) => {
   const call = db.prepare(`
     SELECT c.*, s.name AS salon_name, s.type AS salon_type, a.name AS matched_admin_name, cl.name AS client_name, cl.phone AS client_phone_norm,
       EXISTS(SELECT 1 FROM ad_phone_numbers an WHERE an.phone = c.dialed_number) AS is_ad_call,
-      fs.name AS forwarded_from_name
+      fs.name AS forwarded_from_name, gmu.full_name AS guest_marked_by_name
     FROM calls c JOIN salons s ON s.id = c.salon_id
     LEFT JOIN salons fs ON fs.id = c.forwarded_from_salon_id
     LEFT JOIN admins a ON a.id = c.matched_admin_id
     LEFT JOIN clients cl ON cl.id = c.client_id
+    LEFT JOIN users gmu ON gmu.id = c.guest_marked_by
     WHERE c.id = ?
   `).get(req.params.id);
   if (!call) return res.status(404).json({ error: 'Звонок не найден' });
@@ -663,6 +682,57 @@ app.put('/api/calls/:id/admin', (req, res) => {
   const { admin_id } = req.body || {};
   db.prepare('UPDATE calls SET matched_admin_id = ? WHERE id = ?').run(admin_id || null, call.id);
   res.json({ ok: true });
+});
+
+// отметка «гость дошёл» из карточки звонка: владелец слушает разговор и
+// подтверждает реальный визит. Это единственный источник правды о том, что
+// звонок принёс гостя — в отличие от outcome='booking', который означает лишь
+// «ИИ услышал про запись».
+// status: 'came' | 'no_show' | null (снять отметку).
+// Кнопка одна («гость дошёл»), но состояние можно сменить/сбросить — на случай
+// случайного нажатия.
+app.put('/api/calls/:id/guest', auth.requireAdmin, (req, res) => {
+  const call = db.prepare('SELECT * FROM calls WHERE id = ?').get(req.params.id);
+  if (!call) return res.status(404).json({ error: 'Звонок не найден' });
+  const raw = (req.body || {}).status;
+  const status = raw === 'came' || raw === 'no_show' ? raw : null;
+
+  const apply = db.transaction(() => {
+    db.prepare(`UPDATE calls SET guest_status = ?, guest_marked_at = CASE WHEN ? IS NULL THEN NULL ELSE datetime('now') END,
+      guest_marked_by = CASE WHEN ? IS NULL THEN NULL ELSE ? END WHERE id = ?`)
+      .run(status, status, status, req.user.id, call.id);
+
+    // Гость один, даже если звонок был пропущен и ему перезвонили: отметку можно
+    // поставить и на пропущенном, и на перезвоне. Чтобы в разделе «Гости» не
+    // появился дубль, визит всегда привязываем к «корневому» звонку цепочки и
+    // проверяем всю цепочку, а не только текущий звонок.
+    const rootId = call.callback_call_id || call.id;
+    const chainIds = db.prepare(`SELECT id FROM calls WHERE id = ? OR id = ? OR callback_call_id = ?`)
+      .all(call.id, rootId, rootId).map(r => r.id);
+    const chainPlaceholders = chainIds.map(() => '?').join(',');
+
+    if (status === 'came') {
+      const existing = db.prepare(`SELECT id FROM visits WHERE call_id IN (${chainPlaceholders})`).get(...chainIds);
+      if (!existing && call.client_id) {
+        const booking = db.prepare('SELECT id FROM bookings WHERE call_id IN (' + chainPlaceholders + ') ORDER BY id DESC').get(...chainIds);
+        db.prepare(`
+          INSERT INTO visits (client_id, salon_id, booking_id, call_id, visited_date, arrived, source, created_by)
+          VALUES (?, ?, ?, ?, ?, 1, 'call', ?)
+        `).run(call.client_id, call.salon_id, booking ? booking.id : null, rootId,
+          (call.started_at || '').slice(0, 10) || new Date().toISOString().slice(0, 10), req.user.id);
+      }
+    } else {
+      // снимаем визит, только если в цепочке больше не осталось ни одного
+      // звонка с отметкой «дошёл» — иначе гость пропадёт из «Гостей»,
+      // хотя в статистике он всё ещё считается дошедшим
+      const stillCame = db.prepare(`SELECT 1 FROM calls WHERE id IN (${chainPlaceholders}) AND id <> ? AND guest_status = 'came'`)
+        .get(...chainIds, call.id);
+      if (!stillCame) db.prepare(`DELETE FROM visits WHERE call_id IN (${chainPlaceholders})`).run(...chainIds);
+    }
+  });
+  apply();
+
+  res.json(db.prepare('SELECT id, guest_status, guest_marked_at FROM calls WHERE id = ?').get(call.id));
 });
 
 // ================= ДАШБОРД =================
@@ -761,6 +831,25 @@ function dashboardRange(query, defaultPeriod) {
 }
 
 // звонки / пропущено / перезвонили по каждому объекту за период — для графиков дашборда
+// Сколько гостей реально дошло — по отметке «гость дошёл» в карточке звонка.
+// Считаем и входящие, и перезвоны: гость мог не дозвониться, ему перезвонили,
+// и он пришёл — это тоже результат, он тоже должен попасть в статистику.
+// Отметка может стоять на любом звонке цепочки перезвона, поэтому считаем по
+// «корневому» звонку (COALESCE(cb.id, c.id)) — один гость не посчитается дважды.
+// adsOnly — только звонки на номера из пула анкет (Настройки → «Номера и анкеты»).
+function countGuestsCame(salonId, from, till, adsOnly) {
+  const adsCond = adsOnly
+    ? `AND EXISTS (SELECT 1 FROM ad_phone_numbers an WHERE an.phone = c.dialed_number)`
+    : '';
+  return db.prepare(`
+    SELECT COUNT(DISTINCT COALESCE(cb.id, c.id)) AS c
+    FROM calls c
+    LEFT JOIN calls cb ON cb.id = c.callback_call_id
+    WHERE c.salon_id = ? AND c.started_at >= ? AND c.started_at <= ?
+      AND c.guest_status = 'came' ${adsCond}
+  `).get(salonId, from, till).c;
+}
+
 app.get('/api/dashboard/salon-stats', auth.requireAdmin, (req, res) => {
   const { period, from, till } = dashboardRange(req.query, 'today');
   const salons = db.prepare('SELECT * FROM salons WHERE active = 1').all();
@@ -776,8 +865,16 @@ app.get('/api/dashboard/salon-stats', auth.requireAdmin, (req, res) => {
       WHERE salon_id=? AND direction='in' AND started_at>=? AND started_at<=?
         AND EXISTS (SELECT 1 FROM ad_phone_numbers an WHERE an.phone = c.dialed_number)
     `).get(s.id, from, till);
+    // гости, которые реально дошли (отметка владельца в карточке звонка).
+    // Считаем вместе с перезвонами: гость мог не дозвониться, ему перезвонили,
+    // и он пришёл — это тоже результат. Один гость = один визит, поэтому
+    // считаем DISTINCT по «корневому» звонку цепочки перезвона, чтобы отметка
+    // и на пропущенном, и на перезвоне не задвоила гостя.
+    const guestsCame = countGuestsCame(s.id, from, till);
+    const guestsCameAds = countGuestsCame(s.id, from, till, true);
     return { salon_id: s.id, salon_name: s.name, calls, answered, missed, called_back: calledBack,
-      from_ads: fromAds.c, from_ads_missed: fromAds.missed || 0 };
+      from_ads: fromAds.c, from_ads_missed: fromAds.missed || 0,
+      guests_came: guestsCame, guests_came_from_ads: guestsCameAds };
   });
   res.json({ period, from, till, stats });
 });
