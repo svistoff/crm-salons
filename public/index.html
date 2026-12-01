@@ -299,7 +299,7 @@ RENDERERS.dashboard = async function renderDashboard() {
       <h3>⏳ Неподтверждённые администраторы (${d.unconfirmed_admins.length})</h3>
       <table><tr><th>Имя</th><th>Объект</th><th></th></tr>
         ${d.unconfirmed_admins.map(a => `<tr><td>${esc(a.name)}</td><td>${esc(a.salon_name)}</td>
-          <td class="row"><button class="ok" onclick="confirmAdmin(${a.id})">Подтвердить</button><button onclick="showMergeAdminForm(${a.id})">Объединить с...</button><button class="danger" onclick="rejectAdmin(${a.id})">Отклонить</button></td></tr>`).join('') || '<tr><td colspan="3" class="muted">Нет</td></tr>'}
+          <td class="row"><button class="ok" onclick="confirmAdmin(${a.id})">Подтвердить</button><button onclick="setAdminRoleDashboard(${a.id})">Это мастер</button><button onclick="showMergeAdminForm(${a.id})">Объединить с...</button><button class="danger" onclick="rejectAdmin(${a.id})">Отклонить</button></td></tr>`).join('') || '<tr><td colspan="3" class="muted">Нет</td></tr>'}
       </table>
     </div>
     <div class="card">
@@ -477,7 +477,13 @@ function renderAdTimeseriesChart(days) {
 }
 
 async function confirmAdmin(id) { await api(`/admins/${id}/confirm`, { method: 'POST' }); navigate('dashboard'); }
-async function rejectAdmin(id) { if (!confirm('Отклонить? Запись будет удалена.')) return; await api(`/admins/${id}`, { method: 'DELETE' }); navigate('dashboard'); }
+async function rejectAdmin(id) { if (!confirm('Отклонить и удалить карточку?\n\nЗвонки останутся в базе, но потеряют привязку к этому имени (распознанное имя в карточке звонка сохранится).\n\nЕсли это живой человек, который не администратор (например, мастер) — нажмите «Отмена» и выберите «Это мастер».')) return; await api(`/admins/${id}`, { method: 'DELETE' }); navigate('dashboard'); }
+// то же, что на вкладке «Администраторы»: карточка остаётся, но её звонки
+// не идут в Quality Score и рейтинг администраторов
+async function setAdminRoleDashboard(id) {
+  try { await api(`/admins/${id}/role`, { method: 'POST', body: { role: 'master' } }); navigate('dashboard'); }
+  catch (e) { alert(e.message); }
+}
 
 // ================= ЗВОНКИ =================
 // "Пропущенные" — не отдельный пункт меню, а переключатель вида на этой же
@@ -630,7 +636,7 @@ async function openCall(id) {
   ].filter(Boolean).join(' · ');
 
   const adminOptions = ADMINS
-    .map(a => `<option value="${a.id}" ${a.id===c.matched_admin_id?'selected':''}>${esc(a.name)}</option>`).join('');
+    .map(a => `<option value="${a.id}" ${a.id===c.matched_admin_id?'selected':''}>${esc(a.name)}${a.role==='master' ? ' (мастер)' : ''}</option>`).join('');
 
   modalRoot().innerHTML = `
     <div class="modal-bg" onclick="if(event.target===this)this.remove()">
@@ -1314,18 +1320,20 @@ RENDERERS.admins = async function renderAdmins() {
   const main = document.getElementById('main');
   main.innerHTML = `
     <div class="row between"><h2>Администраторы</h2><button class="primary" onclick="showAdminForm()">+ Добавить вручную</button></div>
-    <p class="muted">Quality Score и критические ошибки — за последние 30 дней. Клик по имени или по числу ошибок открывает карточку со всей историей звонков администратора.</p>
+    <p class="muted">Quality Score и критические ошибки — за последние 30 дней. Клик по имени или по числу ошибок открывает карточку со всей историей звонков администратора.
+      «Это мастер» — для тех, кто иногда берёт трубку вместо администратора: звонки к ним сохраняются, но в оценку администраторов не идут.</p>
     <div class="card">
       <table><tr><th>Имя</th><th>Работал(а) в</th><th>Статус</th><th>Quality Score (30д)</th><th>Крит. ошибки</th><th>Логин</th><th>Телефон UIS</th><th></th></tr>
         ${ADMINS.map(a => {
           const r = rankingById.get(a.id);
           const pct = r ? Math.round(r.avg_pct * 100) : null;
+          const isMaster = a.role === 'master';
           return `<tr>
           <td><a href="#" onclick="openAdminProfile(${a.id});return false">${esc(a.name)}</a></td>
           <td>${esc(a.worked_salons || '—')}</td>
-          <td>${a.status==='confirmed' ? '<span class="tag done">подтверждён</span>' : '<span class="tag warn">не подтверждён</span>'}</td>
-          <td>${pct==null ? '<span class="muted">—</span>' : `<span style="font-weight:600;color:${qualityColor(pct)}">${pct}%</span>`}</td>
-          <td>${r && r.critical_count ? `<a href="#" onclick="openAdminProfile(${a.id});return false">⚠️${r.critical_count}</a>` : '—'}</td>
+          <td>${a.status==='confirmed' ? '<span class="tag done">подтверждён</span>' : '<span class="tag warn">не подтверждён</span>'}${isMaster ? ' <span class="tag">мастер</span>' : ''}</td>
+          <td>${isMaster ? '<span class="muted" title="Звонки мастера не входят в Quality Score администраторов">—</span>' : pct==null ? '<span class="muted">—</span>' : `<span style="font-weight:600;color:${qualityColor(pct)}">${pct}%</span>`}</td>
+          <td>${isMaster ? '<span class="muted">—</span>' : r && r.critical_count ? `<a href="#" onclick="openAdminProfile(${a.id});return false">⚠️${r.critical_count}</a>` : '—'}</td>
           <td>${a.login_username ? esc(a.login_username) : '<span class="muted">нет</span>'}</td>
           <td>${esc(a.callout_phone||'—')}</td>
           <td class="row">
@@ -1333,6 +1341,9 @@ RENDERERS.admins = async function renderAdmins() {
             <button onclick="editAdmin(${a.id})">Изменить</button>
             <button onclick="manageLogin(${a.id})">${a.login_username?'Логин':'Выдать доступ'}</button>
             <button onclick="showMergeAdminForm(${a.id})">Объединить с...</button>
+            ${isMaster
+              ? `<button onclick="setAdminRole(${a.id}, 'admin')">Сделать администратором</button>`
+              : `<button onclick="setAdminRole(${a.id}, 'master')">Это мастер</button>`}
             <button class="danger" onclick="rejectAdminRow(${a.id})">Удалить</button>
           </td>
         </tr>`; }).join('')}
@@ -1343,7 +1354,16 @@ RENDERERS.admins = async function renderAdmins() {
 };
 
 async function confirmAdminRow(id) { await api(`/admins/${id}/confirm`, { method: 'POST' }); RENDERERS.admins(); }
-async function rejectAdminRow(id) { if (!confirm('Удалить администратора из справочника?')) return; await api(`/admins/${id}`, {method:'DELETE'}); RENDERERS.admins(); }
+async function rejectAdminRow(id) { if (!confirm('Удалить карточку из справочника?\n\nЗвонки НЕ удалятся: они останутся в базе и в общем списке звонков, но потеряют привязку к этому человеку (распознанное ИИ имя в карточке звонка сохранится).\n\nЕсли это живой человек, который просто не администратор (например, мастер взял трубку) — нажмите «Отмена» и выберите «Это мастер».')) return; await api(`/admins/${id}`, {method:'DELETE'}); RENDERERS.admins(); }
+
+// «Это мастер» — живой человек, который время от времени берёт трубку вместо
+// администратора. Карточка остаётся, звонки к ней привязаны и не теряются,
+// но в Quality Score, рейтинг администраторов и отчёты по администраторам они
+// не идут. Обратная операция — вернуть в администраторы.
+async function setAdminRole(id, role) {
+  try { await api(`/admins/${id}/role`, { method: 'POST', body: { role } }); RENDERERS.admins(); }
+  catch (e) { alert(e.message); }
+}
 
 // карточка администратора: сводка + вся история его звонков (включая
 // исходящие перезвоны) — отвечает на "где посмотреть критические ошибки".
@@ -1420,10 +1440,10 @@ async function openAdminProfile(id) {
           <h3 style="margin:0">${esc(a.name)}</h3>
           <button onclick="document.querySelector('.modal-bg').remove()">✕</button>
         </div>
-        <p class="muted">Работал(а) в: ${esc(a.worked_salons || '—')} · Статус: ${a.status==='confirmed'?'подтверждён':'не подтверждён'}</p>
+        <p class="muted">Работал(а) в: ${esc(a.worked_salons || '—')} · Статус: ${a.status==='confirmed'?'подтверждён':'не подтверждён'}${a.role==='master' ? ' · <b>мастер</b> (звонки не входят в Quality Score администраторов)' : ''}</p>
         <div class="row" style="gap:24px;margin:14px 0">
           <div><b style="font-size:20px">${calls.length}</b><div class="muted">звонков</div></div>
-          <div><b style="font-size:20px;${avgPct!=null?`color:${qualityColor(avgPct)}`:''}">${avgPct==null?'—':avgPct+'%'}</b><div class="muted">Quality Score</div></div>
+          <div><b style="font-size:20px;${avgPct!=null?`color:${qualityColor(avgPct)}`:''}">${avgPct==null?'—':avgPct+'%'}</b><div class="muted">Quality Score${a.role==='master' ? ' (не в рейтинге)' : ''}</div></div>
           <div><b style="font-size:20px">${criticalItems.length}</b><div class="muted">критических ошибок</div></div>
           <div><b style="font-size:20px">${bookingCount}</b><div class="muted">записей</div></div>
         </div>

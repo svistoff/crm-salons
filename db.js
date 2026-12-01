@@ -120,6 +120,7 @@ CREATE TABLE IF NOT EXISTS admins (
   salon_id INTEGER REFERENCES salons(id) ON DELETE SET NULL,
   name TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'confirmed', -- confirmed | unconfirmed
+  role TEXT NOT NULL DEFAULT 'admin',      -- admin | master (мастер взял трубку вместо администратора)
   user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
   callout_phone TEXT, -- номер в приложении UIS, для клик-звонка
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -334,6 +335,15 @@ if (adminsSalonCol && adminsSalonCol.notnull) {
   });
   rebuild();
   db.pragma('foreign_keys = ON');
+}
+
+// роль карточки: 'admin' — администратор (звонки идут в Quality Score, рейтинг
+// и зарплатные отчёты), 'master' — мастер, который иногда берёт трубку, когда
+// администратор занят. Звонки мастера остаются привязанными к карточке и видны
+// в истории (ничего не теряется), но в оценку администраторов не попадают.
+const adminsColumns = db.prepare("PRAGMA table_info(admins)").all().map(c => c.name);
+if (!adminsColumns.includes('role')) {
+  db.exec("ALTER TABLE admins ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'");
 }
 
 // контекстная оценка звонков (вес/критичность пункта чек-листа + подсказка,

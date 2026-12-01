@@ -434,11 +434,35 @@ app.post('/api/admins/:id/confirm', auth.requireAdmin, (req, res) => {
   res.json({ ok: true });
 });
 
-// отклонить неподтверждённого (ИИ ошибся/выдумал имя) — запись удаляется,
-// у звонков, где он был указан, метка сотрётся автоматически
+// отклонить неподтверждённого (ИИ ошибся/выдумал имя) — карточка удаляется.
+// Сами звонки НЕ удаляются: у них внешний ключ ON DELETE SET NULL, поэтому
+// пропадает только привязка. Чтобы контекст не терялся совсем, распознанное
+// имя перед удалением остаётся в звонке как detected_admin_name.
+// Если это живой человек (например, мастер) — не удалять, а сделать мастером:
+// POST /api/admins/:id/role { role: 'master' }.
 app.delete('/api/admins/:id', auth.requireAdmin, (req, res) => {
-  db.prepare('DELETE FROM admins WHERE id = ?').run(req.params.id);
-  res.json({ ok: true });
+  const admin = db.prepare('SELECT * FROM admins WHERE id = ?').get(req.params.id);
+  if (!admin) return res.status(404).json({ error: 'Администратор не найден' });
+  const callsCount = db.prepare('SELECT COUNT(*) AS c FROM calls WHERE matched_admin_id = ?').get(admin.id).c;
+  const keepName = db.transaction(() => {
+    db.prepare(`UPDATE calls SET detected_admin_name = COALESCE(NULLIF(detected_admin_name, ''), ?) WHERE matched_admin_id = ?`)
+      .run(admin.name, admin.id);
+    db.prepare('DELETE FROM admins WHERE id = ?').run(admin.id);
+  });
+  keepName();
+  res.json({ ok: true, calls_kept: callsCount });
+});
+
+// роль карточки: администратор или мастер. Мастер — тот, кто иногда берёт
+// трубку вместо администратора: звонки к нему привязаны и не теряются, но
+// в Quality Score, рейтинг администраторов и отчёты по администраторам не идут.
+app.post('/api/admins/:id/role', auth.requireAdmin, (req, res) => {
+  const admin = db.prepare('SELECT * FROM admins WHERE id = ?').get(req.params.id);
+  if (!admin) return res.status(404).json({ error: 'Администратор не найден' });
+  const role = req.body && req.body.role === 'master' ? 'master' : 'admin';
+  // мастер — это живой человек из справочника, значит имя уже опознано
+  db.prepare(`UPDATE admins SET role = ?, status = 'confirmed' WHERE id = ?`).run(role, admin.id);
+  res.json(db.prepare('SELECT * FROM admins WHERE id = ?').get(admin.id));
 });
 
 // объединить дубликат (например, ИИ один раз распознал "Оксана", другой раз
@@ -685,13 +709,15 @@ app.get('/api/dashboard', auth.requireAdmin, (req, res) => {
   // рейтинг администраторов по Quality Score за последние 30 дней — только
   // звонки, у которых вообще есть применимые пункты чек-листа (checklist_total > 0),
   // и не звонки на анкетный/рекламный номер (см. ad_phone_numbers) — те оценены
-  // по отдельному чек-листу "Анкета" и не должны портить/улучшать общий рейтинг
+  // по отдельному чек-листу "Анкета" и не должны портить/улучшать общий рейтинг.
+  // Мастера (role='master') в рейтинг не попадают — они не администраторы.
   const adminRanking = db.prepare(`
     SELECT a.id, a.name, COUNT(c.id) AS calls_count,
       AVG(c.checklist_score * 1.0 / c.checklist_total) AS avg_pct,
       SUM(CASE WHEN c.critical_errors IS NOT NULL THEN 1 ELSE 0 END) AS critical_count
     FROM admins a JOIN calls c ON c.matched_admin_id = a.id
     WHERE c.status = 'done' AND c.checklist_total > 0 AND c.started_at >= datetime('now', '-30 days')
+      AND a.role <> 'master'
       AND NOT EXISTS (SELECT 1 FROM ad_phone_numbers an WHERE an.phone = c.dialed_number)
     GROUP BY a.id
     ORDER BY avg_pct DESC

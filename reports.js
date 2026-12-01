@@ -229,13 +229,23 @@ async function renderSalonReport(salonId, period) {
 
   // администратор больше не привязан к объекту — считаем тех, кто реально
   // принимал звонки этого объекта за период (по calls, а не по admins.salon_id);
-  // анкетные звонки (отдельный чек-лист "Анкета") не портят/улучшают средний балл
+  // анкетные звонки (отдельный чек-лист "Анкета") не портят/улучшают средний балл.
+  // Мастера (role='master') в таблицу администраторов не идут — они не в зачёте,
+  // но их звонки остаются в общих KPI и в списке звонков ниже.
   const byAdmin = db.prepare(`
     SELECT a.name, COUNT(c.id) AS calls_count, AVG(c.checklist_score * 1.0 / NULLIF(c.checklist_total,0)) AS avg_pct
     FROM calls c JOIN admins a ON a.id = c.matched_admin_id
     WHERE c.salon_id = ? AND c.status = 'done' AND c.started_at >= ?
+      AND a.role <> 'master'
       AND NOT EXISTS (SELECT 1 FROM ad_phone_numbers an WHERE an.phone = c.dialed_number)
     GROUP BY a.id ORDER BY calls_count DESC
+  `).all(salonId, since);
+
+  const mastersCalls = db.prepare(`
+    SELECT a.name, COUNT(c.id) AS calls_count
+    FROM calls c JOIN admins a ON a.id = c.matched_admin_id
+    WHERE c.salon_id = ? AND c.started_at >= ? AND a.role = 'master'
+    GROUP BY a.id
   `).all(salonId, since);
 
   const funnel = checklistFunnel(doneCalls.filter(c => !c.is_ad_call));
@@ -252,6 +262,7 @@ async function renderSalonReport(salonId, period) {
     <h2>Откуда входящие звонки</h2>${sourceTable}
     <h2>Администраторы, принимавшие звонки</h2>
     <table><tr><th>Имя</th><th>Звонков</th><th>Средний % чек-листа</th></tr>${adminRows || '<tr><td colspan="3">Нет данных</td></tr>'}</table>
+    ${mastersCalls.length ? `<p style="color:#666;font-size:13px">Мастера (не в зачёте администраторов): ${mastersCalls.map(m => `${esc(m.name)} — ${m.calls_count}`).join(', ')}</p>` : ''}
     <h2>Проблемные пункты чек-листа</h2>${funnelTable(funnel)}
     ${narrativeBlocks(narrative)}
     <h2>Звонки за период</h2>${callsTable(calls)}

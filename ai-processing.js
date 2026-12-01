@@ -73,7 +73,7 @@ async function transcribeAudio(buffer, model, apiKey, durationSec, promptHint) {
 
 function buildAnalysisPrompt({ companyContext, transcript, salon, admins, checklist, direction, callbackStatus, isAdCall }) {
   const adminsList = admins.length
-    ? admins.map(a => `- "${a.name}" (id=${a.id}, статус: ${a.status === 'confirmed' ? 'подтверждён' : 'не подтверждён'})`).join('\n')
+    ? admins.map(a => `- "${a.name}" (id=${a.id}, статус: ${a.status === 'confirmed' ? 'подтверждён' : 'не подтверждён'}${a.role === 'master' ? ', МАСТЕР — не администратор' : ''})`).join('\n')
     : '(справочник администраторов пока пуст)';
 
   const checklistList = checklist.map((item, i) => {
@@ -322,7 +322,9 @@ async function processCall(callId, { reuseTranscript = false } = {}) {
     } else {
       const buffer = await downloadRecording(call.recording_url);
       // только подтверждённые имена — неподтверждённые могут быть уже
-      // ошибочными распознаваниями, не стоит их закреплять подсказкой
+      // ошибочными распознаваниями, не стоит их закреплять подсказкой.
+      // Мастера тоже подсказываем: их имена нужно распознать правильно, чтобы
+      // звонок привязался к существующей карточке, а не создал дубль.
       const confirmedNames = admins.filter(a => a.status === 'confirmed').map(a => a.name);
       const promptHint = confirmedNames.length
         ? `Администраторы салонов: ${confirmedNames.join(', ')}. Объект: ${salon.name}.`
