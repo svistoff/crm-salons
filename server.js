@@ -1,3 +1,22 @@
+// .env читаем сами, без пакета dotenv: файл простой (KEY=value), а лишняя
+// зависимость в проде не нужна. Переменные из окружения имеют приоритет —
+// так pm2/системные настройки продолжают работать как раньше.
+(function loadEnv() {
+  const fs = require('fs');
+  const envPath = require('path').join(__dirname, '.env');
+  if (!fs.existsSync(envPath)) return;
+  for (const line of fs.readFileSync(envPath, 'utf8').split('\n')) {
+    const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
+    if (!m) continue;
+    const key = m[1];
+    let value = m[2].trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    if (process.env[key] === undefined) process.env[key] = value;
+  }
+})();
+
 const express = require('express');
 const cookieParser = require('cookie-parser');
 const bcrypt = require('bcryptjs');
