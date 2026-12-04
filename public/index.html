@@ -2480,6 +2480,21 @@ RENDERERS.reports = async function renderReports() {
           <button class="primary" onclick="openAdminReport()">Сформировать</button>
         </div>
       </div>
+      <div class="card"><h3>📞 Анкетные звонки по салонам</h3>
+        <div class="row" style="flex-direction:column;align-items:stretch">
+          <select id="rep-adcalls-salon">
+            <option value="">Вся сеть</option>
+            ${SALONS.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('')}
+          </select>
+          <select id="rep-adcalls-period" onchange="document.getElementById('rep-adcalls-dates').style.display=this.value==='custom'?'flex':'none'">
+            <option value="week">Неделя</option><option value="month">Месяц</option><option value="custom">Свои даты</option></select>
+          <div id="rep-adcalls-dates" class="row" style="display:none;flex-wrap:wrap;gap:8px">
+            <label>С <input id="rep-adcalls-from" type="date"></label><label>По <input id="rep-adcalls-to" type="date"></label>
+          </div>
+          <button class="primary" onclick="openAdCallsReport()">Сформировать</button>
+        </div>
+        <p class="muted" style="margin-top:8px">Как администраторы принимают звонки на анкетные номера: по администраторам, по анкетам, разбор чек-листа «Анкета» и вывод ИИ.</p>
+      </div>
       <div class="card"><h3>По сети</h3>
         <div class="row" style="flex-direction:column;align-items:stretch">
           <select id="rep-net-period"><option value="week">Неделя</option><option value="month">Месяц</option></select>
@@ -2665,6 +2680,24 @@ function openAdminReport() {
     p.set('period', period);
   }
   window.open('/api/reports/admin/' + adminId + '?' + p.toString(), '_blank');
+}
+
+// Отчёт «Анкетные звонки по салонам»: салон (или вся сеть) + период.
+function openAdCallsReport() {
+  const salonId = document.getElementById('rep-adcalls-salon').value;
+  const period = document.getElementById('rep-adcalls-period').value;
+  const p = new URLSearchParams();
+  if (salonId) p.set('salon_id', salonId);
+  if (period === 'custom') {
+    const from = document.getElementById('rep-adcalls-from').value;
+    const to = document.getElementById('rep-adcalls-to').value;
+    if (!from || !to) return alert('Укажите обе даты');
+    p.set('date_from', from);
+    p.set('date_till', to);
+  } else {
+    p.set('period', period);
+  }
+  window.open('/api/reports/ad-calls?' + p.toString(), '_blank');
 }
 
 function openFuckwellReport() {

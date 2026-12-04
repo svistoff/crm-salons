@@ -254,11 +254,40 @@ app.get('/api/ad-numbers', auth.requireAdmin, (req, res) => {
   `).all());
 });
 
-// номеру из пула указали салон — уже накопленные звонки на этот номер
-// переносятся туда же (с учётом правил переадресации)
-function assignAdNumberCalls(phone, salonId) {
-  db.prepare('UPDATE calls SET salon_id = ?, forwarded_from_salon_id = NULL WHERE dialed_number = ?').run(salonId, phone);
+// Перепривязка анкетного номера к другому салону.
+// ВАЖНО: история звонков НЕ переписывается — у нового салона начинается своя
+// история, а прошлые звонки остаются за тем салоном, который их принимал.
+// В ad_number_salon_history фиксируем, с какой даты номер принадлежит салону,
+// чтобы отчёты за прошлые периоды не «поехали» после перепривязки.
+function assignAdNumberCalls(phone, salonId, validFrom) {
+  const from = validFrom || new Date().toISOString().slice(0, 10);
+  // закрываем предыдущую запись истории и открываем новую
+  db.prepare(`INSERT INTO ad_number_salon_history (phone, salon_id, valid_from) VALUES (?, ?, ?)`)
+    .run(phone, salonId, from);
+  // пересчитываем переадресации — они зависят от того, за кем числится номер
   reapplyForwarding('2000-01-01 00:00:00');
+}
+
+// За кем числить анкетный звонок: смотрим историю привязок номера на дату
+// звонка. Если звонок старше самой ранней записи истории (номер завели до
+// появления таблицы) — берём самую раннюю запись, а не текущую привязку:
+// иначе после перепривязки старые звонки «уехали» бы в новый салон.
+function salonForAdCallAt(phone, startedAt) {
+  const day = (startedAt || '').slice(0, 10);
+  if (!day) return null;
+  const hist = db.prepare(`
+    SELECT salon_id FROM ad_number_salon_history
+    WHERE phone = ? AND valid_from <= ?
+    ORDER BY valid_from DESC, id DESC LIMIT 1
+  `).get(phone, day);
+  if (hist) return hist.salon_id;
+  const earliest = db.prepare(`
+    SELECT salon_id FROM ad_number_salon_history
+    WHERE phone = ? ORDER BY valid_from ASC, id ASC LIMIT 1
+  `).get(phone);
+  if (earliest) return earliest.salon_id;
+  const cur = db.prepare('SELECT salon_id FROM ad_phone_numbers WHERE phone = ?').get(phone);
+  return cur ? cur.salon_id : null;
 }
 function validSalonId(value) {
   if (value === null || value === '' || value === undefined) return null;
@@ -276,7 +305,8 @@ app.post('/api/ad-numbers', auth.requireAdmin, (req, res) => {
   if (db.prepare('SELECT 1 FROM ad_phone_numbers WHERE phone = ?').get(norm)) return res.status(400).json({ error: 'Такой номер уже добавлен' });
   try {
     const info = db.prepare('INSERT INTO ad_phone_numbers (phone, label, note, salon_id) VALUES (?, ?, ?, ?)').run(norm, label.trim(), note || null, salonId);
-    if (salonId) assignAdNumberCalls(norm, salonId);
+    // для новой анкеты история начинается с даты размещения (или с сегодня)
+    if (salonId) assignAdNumberCalls(norm, salonId, req.body.placed_at || new Date().toISOString().slice(0, 10));
     res.json(db.prepare('SELECT * FROM ad_phone_numbers WHERE id = ?').get(info.lastInsertRowid));
   } catch (e) {
     res.status(400).json({ error: 'Такой номер уже добавлен' });
@@ -307,7 +337,11 @@ app.put('/api/ad-numbers/:id', auth.requireAdmin, (req, res) => {
   }
   db.prepare('UPDATE ad_phone_numbers SET label=?, phone=?, note=?, placed_at=?, salon_id=? WHERE id=?')
     .run(label, phone, body.note !== undefined ? (String(body.note).trim() || null) : row.note, placedAt, salonId, row.id);
-  if (salonId && (salonId !== row.salon_id || phone !== row.phone)) assignAdNumberCalls(phone, salonId);
+  // при смене салона фиксируем дату перепривязки: с этого дня номер числится
+  // за новым салоном, а прошлые звонки остаются за старым (история не переезжает)
+  if (salonId && salonId !== row.salon_id) {
+    assignAdNumberCalls(phone, salonId, body.salon_from || new Date().toISOString().slice(0, 10));
+  }
   res.json(db.prepare('SELECT * FROM ad_phone_numbers WHERE id = ?').get(row.id));
 });
 
@@ -1191,6 +1225,13 @@ const reports = require('./reports');
 app.get('/api/reports/admin/:id', auth.requireAdmin, (req, res) => {
   // период: ?period=week|month либо ?date_from=ГГГГ-ММ-ДД&date_till=ГГГГ-ММ-ДД
   reports.renderAdminReport(Number(req.params.id), req.query)
+    .then(html => res.send(html)).catch(err => res.status(500).send('Ошибка отчёта: ' + err.message));
+});
+// анкетные звонки по салонам: /api/reports/ad-calls?salon_id=3&date_from=...&date_till=...
+// без salon_id — по всей сети
+app.get('/api/reports/ad-calls', auth.requireAdmin, (req, res) => {
+  const salonId = req.query.salon_id ? Number(req.query.salon_id) : null;
+  reports.renderAdCallsReport(salonId, req.query)
     .then(html => res.send(html)).catch(err => res.status(500).send('Ошибка отчёта: ' + err.message));
 });
 app.get('/api/reports/salon/:id', (req, res) => {

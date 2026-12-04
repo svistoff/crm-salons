@@ -532,6 +532,23 @@ if (!visitColumns.includes('call_id')) {
   db.exec('ALTER TABLE visits ADD COLUMN call_id INTEGER REFERENCES calls(id) ON DELETE SET NULL');
 }
 
+// ===== История привязки анкетных номеров к салонам =====
+// Номер может переехать в другой салон (перепривязка в Настройках). История
+// звонков при этом НЕ переписывается: у нового салона начинается своя история,
+// а прошлые звонки остаются за тем салоном, который их реально принимал.
+// Здесь храним, с какой даты номер принадлежит салону — по этой таблице
+// считается, за кем числить звонок, если номер уже переезжал.
+db.exec(`
+CREATE TABLE IF NOT EXISTS ad_number_salon_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  phone TEXT NOT NULL,
+  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  valid_from TEXT NOT NULL,   -- ГГГГ-ММ-ДД, с какого дня номер в этом салоне
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_adnum_hist_phone ON ad_number_salon_history(phone, valid_from);
+`);
+
 // первичный владелец, если пользователей ещё нет
 const usersCount = db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
 if (usersCount === 0) {

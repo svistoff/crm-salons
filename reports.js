@@ -238,6 +238,127 @@ async function renderAdminReport(adminId, periodOrQuery) {
   return page(`Отчёт по администратору: ${admin.name}`, `Объекты: ${esc(salonsTouched)} · Период: ${esc(range.label)}`, body);
 }
 
+// ===== Отчёт: анкетные звонки по салонам =====
+// Показывает, как администраторы КОНКРЕТНОГО салона принимают звонки на
+// анкетные (рекламные) номера — отдельно от обычных звонков в объект.
+// Анкетный звонок определяется по calls.dialed_number из пула ad_phone_numbers,
+// салон — по привязке номера на дату звонка (см. ad_number_salon_history),
+// чтобы после перепривязки номера прошлые звонки не «переезжали».
+async function renderAdCallsReport(salonId, query) {
+  const range = reportRange(query || {});
+  const salon = salonId ? db.prepare('SELECT * FROM salons WHERE id = ?').get(salonId) : null;
+  if (salonId && !salon) throw new Error('Объект не найден');
+
+  // все анкетные звонки периода (по нужному салону или по всей сети)
+  const where = ['EXISTS (SELECT 1 FROM ad_phone_numbers an WHERE an.phone = c.dialed_number)'];
+  const params = [range.from];
+  where.push('c.started_at >= ?');
+  if (range.till) { where.push('c.started_at <= ?'); params.push(range.till); }
+  if (salonId) { where.push('c.salon_id = ?'); params.push(salonId); }
+
+  const calls = db.prepare(`
+    SELECT c.*, s.name AS salon_name, a.name AS matched_admin_name,
+      an.label AS anketa_label, an.phone AS anketa_phone
+    FROM calls c
+    JOIN salons s ON s.id = c.salon_id
+    LEFT JOIN admins a ON a.id = c.matched_admin_id
+    LEFT JOIN ad_phone_numbers an ON an.phone = c.dialed_number
+    WHERE ${where.join(' AND ')}
+    ORDER BY c.started_at DESC
+  `).all(...params);
+
+  const doneCalls = calls.filter(c => c.status === 'done');
+  const scored = doneCalls.filter(c => c.checklist_total > 0);
+  const avgPct = scored.length
+    ? Math.round(scored.reduce((s, c) => s + (c.checklist_score / (c.checklist_total || 1)), 0) / scored.length * 100)
+    : null;
+  const bookings = calls.filter(c => c.outcome === 'booking').length;
+  const answered = calls.filter(c => c.is_answered).length;
+  const missed = calls.length - answered;
+  const guestsCame = new Set(calls.filter(c => c.guest_status === 'came').map(c => c.callback_call_id || c.id)).size;
+  const criticalTotal = calls.reduce((s, c) => {
+    try { return s + (c.critical_errors ? JSON.parse(c.critical_errors).length : 0); } catch { return s; }
+  }, 0);
+
+  // разбивка по администраторам этого салона
+  const byAdmin = new Map();
+  for (const c of calls) {
+    const key = c.matched_admin_id || 0;
+    const name = c.matched_admin_name || c.detected_admin_name || 'не определён';
+    if (!byAdmin.has(key)) byAdmin.set(key, { name, calls: 0, answered: 0, scored: [], bookings: 0, came: 0, critical: 0 });
+    const a = byAdmin.get(key);
+    a.calls++;
+    if (c.is_answered) a.answered++;
+    if (c.checklist_total > 0) a.scored.push(c.checklist_score / c.checklist_total);
+    if (c.outcome === 'booking') a.bookings++;
+    if (c.guest_status === 'came') a.came++;
+    try { a.critical += c.critical_errors ? JSON.parse(c.critical_errors).length : 0; } catch { /* noop */ }
+  }
+  const adminRows = [...byAdmin.values()]
+    .sort((a, b) => b.calls - a.calls)
+    .map(a => {
+      const pct = a.scored.length ? Math.round(a.scored.reduce((s, v) => s + v, 0) / a.scored.length * 100) : null;
+      return `<tr>
+        <td>${esc(a.name)}</td>
+        <td>${a.calls}</td>
+        <td>${a.answered}</td>
+        <td>${a.calls - a.answered || '—'}</td>
+        <td>${pct == null ? '—' : `<span style="font-weight:600;color:${qualityColor(pct)}">${pct}%</span>`}</td>
+        <td>${a.critical ? `⚠️${a.critical}` : '—'}</td>
+        <td>${a.bookings || '—'}</td>
+        <td>${a.came || '—'}</td>
+      </tr>`;
+    }).join('');
+
+  // разбивка по анкетам (какой номер сколько звонков дал)
+  const byAnketa = new Map();
+  for (const c of calls) {
+    const key = c.anketa_label || c.dialed_number || '—';
+    if (!byAnketa.has(key)) byAnketa.set(key, { label: key, phone: c.anketa_phone || c.dialed_number, calls: 0, bookings: 0, came: 0 });
+    const a = byAnketa.get(key);
+    a.calls++;
+    if (c.outcome === 'booking') a.bookings++;
+    if (c.guest_status === 'came') a.came++;
+  }
+  const anketaRows = [...byAnketa.values()].sort((a, b) => b.calls - a.calls).map(a => `<tr>
+    <td>${esc(a.label)}</td><td>${esc(a.phone || '—')}</td><td>${a.calls}</td>
+    <td>${a.bookings || '—'}</td><td>${a.came || '—'}</td>
+    <td>${a.calls ? Math.round(a.came / a.calls * 100) + '%' : '—'}</td>
+  </tr>`).join('');
+
+  const funnel = checklistFunnel(scored);
+  const contextLabel = salon
+    ? `по анкетным звонкам салона «${salon.name}»`
+    : 'по анкетным звонкам всей сети';
+  const narrative = await generateNarrative({ calls: doneCalls, contextLabel });
+
+  const body = `
+    <h2>KPI</h2>${kpiBlock([
+      ['Анкетных звонков', calls.length],
+      ['Принято', answered],
+      ['Пропущено', missed],
+      ['Средний % чек-листа', avgPct == null ? 'нет оценок' : avgPct + '%'],
+      ['Критических ошибок', criticalTotal],
+      ['Записей (по ИИ)', bookings],
+      ['Гостей дошло', guestsCame]
+    ])}
+    ${scored.length === 0 ? `<p style="background:#fff6e0;padding:10px 14px;border-radius:8px">
+      ⚠️ Чек-лист «Анкета» пока не заполнен — звонки не оцениваются по пунктам.
+      Добавьте пункты в Настройки → Чек-листы → шаблон «Анкета», и здесь появится разбор по пунктам.</p>` : ''}
+    <h2>По администраторам</h2>
+    <table><tr><th>Администратор</th><th>Звонков</th><th>Принято</th><th>Пропущено</th><th>Чек-лист</th><th>Крит. ошибки</th><th>Записей</th><th>Гостей дошло</th></tr>
+      ${adminRows || '<tr><td colspan="8">Нет анкетных звонков за период</td></tr>'}</table>
+    <h2>По анкетам</h2>
+    <table><tr><th>Анкета</th><th>Номер</th><th>Звонков</th><th>Записей</th><th>Гостей дошло</th><th>Конверсия</th></tr>
+      ${anketaRows || '<tr><td colspan="6">Нет данных</td></tr>'}</table>
+    ${funnel.length ? `<h2>Проблемные пункты чек-листа «Анкета»</h2>${funnelTable(funnel)}` : ''}
+    ${narrativeBlocks(narrative)}
+    <h2>Звонки за период</h2>${callsTable(calls)}
+  `;
+  const title = salon ? `Анкетные звонки: ${salon.name}` : 'Анкетные звонки по сети';
+  return page(title, `Период: ${esc(range.label)} · только звонки на номера из пула анкет`, body);
+}
+
 async function renderSalonReport(salonId, period) {
   const salon = db.prepare('SELECT * FROM salons WHERE id = ?').get(salonId);
   if (!salon) throw new Error('Объект не найден');
@@ -479,4 +600,4 @@ async function renderAdNumbersReport(period) {
   return page('Отчёт по анкетам и номерам', `Период: ${period === 'month' ? 'месяц' : 'неделя'}`, body);
 }
 
-module.exports = { renderAdminReport, renderSalonReport, renderNetworkReport, renderClientsReport, renderAdNumbersReport };
+module.exports = { renderAdminReport, renderAdCallsReport, renderSalonReport, renderNetworkReport, renderClientsReport, renderAdNumbersReport };
