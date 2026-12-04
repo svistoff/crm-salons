@@ -14,6 +14,35 @@ function periodStart(period) {
   return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString().slice(0, 19).replace('T', ' ');
 }
 
+// Границы периода для отчёта. Поддерживает:
+//   period=week|month          — как раньше (последние 7/30 дней)
+//   date_from=ГГГГ-ММ-ДД&date_till=ГГГГ-ММ-ДД — произвольный период по датам
+// Возвращает { from, till, label } — from/till в формате calls.started_at,
+// label — человеческая подпись для шапки отчёта.
+function reportRange(query) {
+  const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+  const from = query.date_from;
+  const till = query.date_till;
+  if (dateRe.test(from || '') && dateRe.test(till || '')) {
+    const [a, b] = from <= till ? [from, till] : [till, from];
+    return {
+      from: a + ' 00:00:00',
+      till: b + ' 23:59:59',
+      label: `${fmtRuDate(a)} — ${fmtRuDate(b)}`
+    };
+  }
+  const period = query.period === 'month' ? 'month' : 'week';
+  return {
+    from: periodStart(period),
+    till: null, // без верхней границы — как было
+    label: period === 'month' ? 'месяц' : 'неделя'
+  };
+}
+
+function fmtRuDate(d) {
+  return `${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)}`;
+}
+
 function getAiSettings() {
   return db.prepare('SELECT * FROM ai_settings WHERE id = 1').get();
 }
@@ -171,13 +200,19 @@ function allCallsQuery(where, params) {
   `).all(...params);
 }
 
-async function renderAdminReport(adminId, period) {
+async function renderAdminReport(adminId, periodOrQuery) {
   // администратор не привязан к объекту — работает по всей сети,
   // поэтому в подписи отчёта перечисляем объекты, где реально были звонки за период
   const admin = db.prepare('SELECT * FROM admins WHERE id = ?').get(adminId);
   if (!admin) throw new Error('Администратор не найден');
 
-  const calls = allCallsQuery('c.matched_admin_id = ? AND c.started_at >= ?', [adminId, periodStart(period)]);
+  // период: строка 'week'/'month' (старый вызов) или объект query с датами
+  const query = typeof periodOrQuery === 'string' ? { period: periodOrQuery } : (periodOrQuery || {});
+  const range = reportRange(query);
+
+  const calls = range.till
+    ? allCallsQuery('c.matched_admin_id = ? AND c.started_at >= ? AND c.started_at <= ?', [adminId, range.from, range.till])
+    : allCallsQuery('c.matched_admin_id = ? AND c.started_at >= ?', [adminId, range.from]);
   const doneCalls = calls.filter(c => c.status === 'done');
   // звонки на анкетный/рекламный номер оцениваются по отдельному чек-листу
   // "Анкета" (см. ai-processing.js) — не должны портить/улучшать общий Quality Score
@@ -200,7 +235,7 @@ async function renderAdminReport(adminId, period) {
     ${narrativeBlocks(narrative)}
     <h2>Звонки за период</h2>${callsTable(calls)}
   `;
-  return page(`Отчёт по администратору: ${admin.name}`, `Объекты: ${esc(salonsTouched)} · Период: ${period === 'month' ? 'месяц' : 'неделя'}`, body);
+  return page(`Отчёт по администратору: ${admin.name}`, `Объекты: ${esc(salonsTouched)} · Период: ${esc(range.label)}`, body);
 }
 
 async function renderSalonReport(salonId, period) {

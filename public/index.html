@@ -2472,8 +2472,12 @@ RENDERERS.reports = async function renderReports() {
       <div class="card"><h3>По администратору</h3>
         <div class="row" style="flex-direction:column;align-items:stretch">
           <select id="rep-admin">${ADMINS.map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select>
-          <select id="rep-admin-period"><option value="week">Неделя</option><option value="month">Месяц</option></select>
-          <button class="primary" onclick="window.open('/api/reports/admin/'+document.getElementById('rep-admin').value+'?period='+document.getElementById('rep-admin-period').value)">Сформировать</button>
+          <select id="rep-admin-period" onchange="document.getElementById('rep-admin-dates').style.display=this.value==='custom'?'flex':'none'">
+            <option value="week">Неделя</option><option value="month">Месяц</option><option value="custom">Свои даты</option></select>
+          <div id="rep-admin-dates" class="row" style="display:none;flex-wrap:wrap;gap:8px">
+            <label>С <input id="rep-admin-from" type="date"></label><label>По <input id="rep-admin-to" type="date"></label>
+          </div>
+          <button class="primary" onclick="openAdminReport()">Сформировать</button>
         </div>
       </div>
       <div class="card"><h3>По сети</h3>
@@ -2643,6 +2647,24 @@ async function saveDynSpend(weekStart, input) {
     input.style.outline = '2px solid var(--ok)';
     setTimeout(() => RENDERERS.reports(), 400);
   } catch (e) { alert(e.message); input.style.outline = '2px solid var(--danger)'; }
+}
+
+// Отчёт по администратору: неделя/месяц или произвольный период по датам.
+// Даты передаём как date_from/date_till — сервер сам разберётся (см. reportRange).
+function openAdminReport() {
+  const adminId = document.getElementById('rep-admin').value;
+  const period = document.getElementById('rep-admin-period').value;
+  const p = new URLSearchParams();
+  if (period === 'custom') {
+    const from = document.getElementById('rep-admin-from').value;
+    const to = document.getElementById('rep-admin-to').value;
+    if (!from || !to) return alert('Укажите обе даты');
+    p.set('date_from', from);
+    p.set('date_till', to);
+  } else {
+    p.set('period', period);
+  }
+  window.open('/api/reports/admin/' + adminId + '?' + p.toString(), '_blank');
 }
 
 function openFuckwellReport() {

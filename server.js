@@ -1189,7 +1189,8 @@ app.post('/api/call-out/start', (req, res) => {
 // ================= ОТЧЁТЫ =================
 const reports = require('./reports');
 app.get('/api/reports/admin/:id', auth.requireAdmin, (req, res) => {
-  reports.renderAdminReport(Number(req.params.id), req.query.period || 'week')
+  // период: ?period=week|month либо ?date_from=ГГГГ-ММ-ДД&date_till=ГГГГ-ММ-ДД
+  reports.renderAdminReport(Number(req.params.id), req.query)
     .then(html => res.send(html)).catch(err => res.status(500).send('Ошибка отчёта: ' + err.message));
 });
 app.get('/api/reports/salon/:id', (req, res) => {
